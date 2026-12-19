@@ -3,6 +3,8 @@
 // - standardRate: rate of VAT category S on customers' e-invoices (UAE standard rate is 5%).
 // A change can start today or on a future date. Payments use the rate in force when they are paid;
 // e-invoices use the rate in force on their issue date. Past payments and sent invoices never change.
+import { LIVE } from './http';
+import * as live from './live';
 import { setVatRate, setPricesIncludeVat } from '../data/packages';
 import { TAX_CATEGORIES } from '../data/ubl';
 
@@ -21,6 +23,7 @@ const dayOf = (date) => (date ? String(typeof date === 'string' ? date : new Dat
 
 /** Stored shape: { seller fields, periods: [{ id, from, ...rates, createdAt, by }] } (older flat shape is upgraded). */
 function store() {
+  if (LIVE) return live.tax();
   const raw = readJson(TAX_KEY, {});
   if (Array.isArray(raw.periods) && raw.periods.length) return raw;
   const rates = Object.fromEntries(RATE_FIELDS.map((k) => [k, raw[k] ?? DEFAULT_RATES[k]]));
@@ -34,7 +37,7 @@ export const upcomingPeriods = () => getPeriods().filter((p) => p.from > todaySt
 
 /** Settings in force today (plus seller details). */
 export const getTax = () => { const s = store(); const p = periodOn(); return { ...DEFAULT_TAX, sellerName: s.sellerName, sellerTrn: s.sellerTrn, sellerAddress: s.sellerAddress, ...Object.fromEntries(RATE_FIELDS.map((k) => [k, p[k]])), from: p.from }; };
-export const getTaxHistory = () => readJson(TAX_HISTORY_KEY, []);
+export const getTaxHistory = () => (LIVE ? live.tax().history.map((h) => ({ at: h.at, by: h.by, effective: h.effectiveFrom, cancelled: h.cancelled, text: h.changes, changes: [] })) : readJson(TAX_HISTORY_KEY, []));
 /** VAT % charged on our sales on a date (0 when not VAT registered). */
 export const billingRate = (date) => { const p = periodOn(date); return p.registered ? Number(p.billingRate) : 0; };
 /** Standard (S) rate on e-invoices on a date — use the invoice issue date. */
@@ -69,6 +72,7 @@ const notify = () => { applyTax(); try { window.dispatchEvent(new CustomEvent('m
  * period starting that day is replaced. Seller details apply immediately.
  */
 export function saveTax(next, by = 'System admin') {
+  if (LIVE) return live.addTaxPeriod({ ...next, from: next.from || todayStr() }).then(() => ({ rateChanges: RATE_FIELDS.slice(0, 1), sellerChanges: [], from: next.from }));
   const s = store();
   const from = next.from || todayStr();
   const base = periodOn(from); // what applies on that date before this change
@@ -93,6 +97,7 @@ export function saveTax(next, by = 'System admin') {
 
 /** Remove a change that has not started yet. */
 export function cancelPeriod(id, by = 'System admin') {
+  if (LIVE) return live.cancelTaxPeriod(id);
   const s = store();
   const p = s.periods.find((x) => x.id === id);
   if (!p || p.from <= todayStr()) return false;
@@ -111,7 +116,8 @@ export function splitVat(amount, rate = billingRate(), included = getTax().price
 }
 
 applyTax();
-if (typeof window !== 'undefined') {
+if (LIVE && typeof window !== 'undefined') window.addEventListener('mei-db-change', applyTax); // the rates arrive from the API
+if (!LIVE && typeof window !== 'undefined') {
   window.addEventListener('storage', (e) => { if (e.key === TAX_KEY) applyTax(); });
   // A scheduled change starts at midnight even if the app stays open.
   let day = todayStr();

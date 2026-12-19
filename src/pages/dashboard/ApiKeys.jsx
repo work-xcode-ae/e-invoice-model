@@ -2,7 +2,10 @@
 import { useState } from 'react';
 import { KeyRound, Copy, Trash2, Plus, CheckCircle2, AlertTriangle } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
-import { useLang } from '../../i18n/LanguageContext';
+import { useLang, errText } from '../../i18n/LanguageContext';
+import { useDbVersion } from '../../hooks/useDb';
+import { LIVE } from '../../services/http';
+import * as live from '../../services/live';
 import { updateUser } from '../../services/api';
 import { addAudit } from '../../services/audit';
 import { fmtDate, fmtDateTime } from '../../utils/format';
@@ -15,17 +18,22 @@ export default function ApiKeys({ user }) {
   const [name, setName] = useState('');
   const [shown, setShown] = useState(null);
   const [copied, setCopied] = useState(false);
+  const [err, setErr] = useState(null);
+  useDbVersion();
   // Older demo data kept one plain key: show it as a legacy key with its prefix only.
-  const keys = [...(user.apiKeys || []), ...(user.apiKey && !(user.apiKeys || []).length ? [{ id: 'legacy', name: 'Default', prefix: user.apiKey.slice(0, 12), createdAt: user.createdAt, lastUsedAt: null }] : [])];
+  const list = LIVE ? live.apiKeys() || [] : null;
+  const keys = list || [...(user.apiKeys || []), ...(user.apiKey && !(user.apiKeys || []).length ? [{ id: 'legacy', name: 'Default', prefix: user.apiKey.slice(0, 12), createdAt: user.createdAt, lastUsedAt: null }] : [])];
 
-  const create = () => {
+  const create = async () => {
+    if (LIVE) { setErr(null); try { const r = await live.addApiKey(name.trim() || 'ERP'); setShown(r.secret); setName(''); setCopied(false); } catch (e) { setErr(e); } return; }
     const secret = `mei_live_${rand(16)}`;
     const k = { id: `key_${rand(4)}`, name: name.trim() || 'ERP', prefix: secret.slice(0, 12), hash: `sha256:${rand(16)}`, createdAt: new Date().toISOString(), createdBy: me?.name, lastUsedAt: null, revokedAt: null };
     updateUser(user.id, (u) => ({ apiKeys: [...(u.apiKeys || []), k] }));
     addAudit({ area: 'Customers', action: 'API key created', entity: `${user.company?.name} · ${k.prefix}…`, before: null, after: { name: k.name } });
     setShown(secret); setName(''); setCopied(false);
   };
-  const revoke = (id) => {
+  const revoke = async (id) => {
+    if (LIVE) { setErr(null); try { await live.revokeApiKey(id); } catch (e) { setErr(e); } return; }
     updateUser(user.id, (u) => ({ apiKeys: (u.apiKeys || []).map((k) => (k.id === id ? { ...k, revokedAt: new Date().toISOString() } : k)), ...(id === 'legacy' ? { apiKey: null } : {}) }));
     addAudit({ area: 'Customers', action: 'API key revoked', entity: `${user.company?.name} · ${id}`, before: 'active', after: 'revoked' });
   };
@@ -34,6 +42,7 @@ export default function ApiKeys({ user }) {
     <div className="card">
       <h3><KeyRound size={18} /> {t('API keys for your ERP')}</h3>
       <p className="muted" style={{ fontSize: 14 }}>{t('Use a key to connect your ERP. The full key is shown only once, when you create it. Only managers can create or revoke keys.')}</p>
+      {err && <div className="alert error mb-2"><AlertTriangle size={16} /> {errText(t, err)}</div>}
       {shown && (
         <div className="alert success mb-2" style={{ alignItems: 'flex-start' }}>
           <CheckCircle2 size={18} />

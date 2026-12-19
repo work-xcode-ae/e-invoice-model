@@ -8,9 +8,10 @@ import { getPackage, periodPrice, addOns } from '../data/packages';
 import { addLog } from './logs';
 import { seedTickets } from './support';
 import { migrateV8 } from './seed8';
+import { migrateV9 } from './seed9';
 
 const SEED_KEY = 'mei_seed_v';
-const VERSION = 8;
+const VERSION = 9;
 
 let rngState = 42;
 const rnd = () => { rngState = (rngState * 1664525 + 1013904223) % 4294967296; return rngState / 4294967296; };
@@ -253,7 +254,7 @@ function migrateV4() {
 export function seedAll() {
   const v = read(SEED_KEY, 0);
   if (v >= VERSION) return;
-  if (v >= 3) { if (v === 3) migrateV4(); if (v <= 4) migrateV5(); if (v <= 5) migrateV6(); if (v <= 6) migrateV7(); if (v <= 7) migrateV8(); write(SEED_KEY, VERSION); return; }
+  if (v >= 3) { if (v === 3) migrateV4(); if (v <= 4) migrateV5(); if (v <= 5) migrateV6(); if (v <= 6) migrateV7(); if (v <= 7) migrateV8(); if (v <= 8) migrateV9(); write(SEED_KEY, VERSION); return; }
   seedDemoAccount();
   const users = getUsers();
 
@@ -315,6 +316,7 @@ export function seedAll() {
   migrateV6();
   migrateV7();
   migrateV8();
+  migrateV9();
   write(SEED_KEY, VERSION);
   addLog({ type: 'activity', action: 'Demo data loaded', details: 'Admin account, 5 companies and invoice history' });
 }

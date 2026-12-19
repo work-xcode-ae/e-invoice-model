@@ -3,7 +3,7 @@ import { Copy, Download, FileJson, FileCode2, Send, Inbox } from 'lucide-react';
 import { useLang } from '../../i18n/LanguageContext';
 import { getUserById } from '../../services/api';
 import { list } from '../../services/masterData';
-import { toQvaliaJson, toUblXml, requestInfo, getQvaliaConfig, sellerSnapshot, buyerSnapshot } from '../../services/qvalia';
+import { toAccessPointJson, toUblXml, requestInfo, getAccessPointConfig, sellerSnapshot, buyerSnapshot } from '../../services/accessPoint';
 import { PROFILES } from '../../data/ubl';
 
 /** Rebuilds the exact payload for an invoice (uses the party snapshots stored at creation). */
@@ -14,16 +14,16 @@ function withParties(inv, userId) {
   return { ...inv, seller: inv.seller || sellerSnapshot(u), buyer: inv.buyer || buyerSnapshot(customer) };
 }
 
-export default function QvaliaPayload({ inv, userId }) {
+export default function AccessPointPayload({ inv, userId }) {
   const { t } = useLang();
-  const cfg = getQvaliaConfig();
+  const cfg = getAccessPointConfig();
   const [view, setView] = useState(cfg.format === 'xml' ? 'xml' : 'json');
   const [copied, setCopied] = useState(false);
   const full = useMemo(() => withParties(inv, userId), [inv, userId]);
-  const json = useMemo(() => JSON.stringify(toQvaliaJson(full, cfg), null, 2), [full]); // eslint-disable-line react-hooks/exhaustive-deps
+  const json = useMemo(() => JSON.stringify(toAccessPointJson(full, cfg), null, 2), [full]); // eslint-disable-line react-hooks/exhaustive-deps
   const xml = useMemo(() => toUblXml(full, cfg), [full]); // eslint-disable-line react-hooks/exhaustive-deps
   const req = requestInfo(full, cfg);
-  // Invoices delivered before the Qvalia integration have no stored response: rebuild the 200 body from what we kept.
+  // Invoices delivered before the the access point integration have no stored response: rebuild the 200 body from what we kept.
   const resp = inv.wlResponse || (inv.status === 'Success' && inv.wlInvoiceId
     ? { http: 200, body: { status: 'success', data: { message: 'Invoice received', integrationId: inv.wlInvoiceId, invoice_id: inv.id } } }
     : inv.status === 'Failed' && inv.lastError ? { http: Number.parseInt(inv.lastError, 10) || 500, body: { status: 'error', data: { message: inv.lastError } } } : null);

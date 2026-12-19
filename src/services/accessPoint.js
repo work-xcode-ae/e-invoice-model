@@ -1,21 +1,21 @@
-// Qvalia (White Label / PSP) integration.
+// the access point (White Label / PSP) integration.
 //
-// Builds the outgoing invoice in UBL, in Qvalia's JSON representation (xml2js style:
+// Builds the outgoing invoice in UBL, in the access point's JSON representation (xml2js style:
 // every element is an array, text under "_", attributes under "$", cbc:/cac: prefixes kept —
-// see https://api.qvalia.io/sample-data/api-sample-data/invoice) or as UBL XML, and sends it to
+// see the access point documentation) or as UBL XML, and sends it to
 //   POST {base}/transaction/{accountRegNo}/invoices/outgoing   (header Idempotency-Key)
 //
 // The API key must never live in the browser, so "live" mode posts to a small backend proxy
-// (see server/qvalia-proxy.mjs) that adds the Authorization header. "simulation" mode returns
-// realistic Qvalia responses without calling anything.
+// (see server/access-point-proxy.mjs) that adds the Authorization header. "simulation" mode returns
+// realistic the access point responses without calling anything.
 
 import { read, write } from './api';
 import { computeTotals } from './invoices';
 import { PROFILES, EXEMPTION_REASON } from '../data/ubl';
 
 const KEY = 'mei_access_point';
-export const QVALIA_BASE = { test: 'https://ap-test.modelfc.ae', production: 'https://ap.modelfc.ae' };
-export const DEFAULT_QVALIA = {
+export const AP_BASE = { test: 'https://ap-test.modelfc.ae', production: 'https://ap.modelfc.ae' };
+export const DEFAULT_AP = {
   mode: 'simulation', // 'simulation' | 'proxy'
   environment: 'test', // 'test' | 'production'
   accountRegNo: '',
@@ -25,11 +25,11 @@ export const DEFAULT_QVALIA = {
   format: 'json', // 'json' | 'xml'
   deliveryMethod: 'peppol',
 };
-export const getQvaliaConfig = () => ({ ...DEFAULT_QVALIA, ...read(KEY, {}) });
-export const saveQvaliaConfig = (patch) => write(KEY, { ...getQvaliaConfig(), ...patch });
+export const getAccessPointConfig = () => ({ ...DEFAULT_AP, ...read(KEY, {}) });
+export const saveAccessPointConfig = (patch) => write(KEY, { ...getAccessPointConfig(), ...patch });
 
 // ---------------------------------------------------------------------------
-// Tiny element tree → JSON (Qvalia/xml2js) and XML
+// Tiny element tree → JSON (the access point/xml2js) and XML
 // ---------------------------------------------------------------------------
 const E = (name, value, attrs) => {
   if (Array.isArray(value)) {
@@ -114,7 +114,7 @@ const taxCategory = (tag, cat, rate) => E(tag, [
 // Invoice
 // ---------------------------------------------------------------------------
 /** Seller & buyer snapshots are stored on the invoice when it is created. */
-export function buildInvoiceTree(inv, cfg = getQvaliaConfig()) {
+export function buildInvoiceTree(inv, cfg = getAccessPointConfig()) {
   const profile = PROFILES[cfg.profile] || PROFILES['pint-ae'];
   const currency = inv.currency || 'AED';
   const seller = inv.seller || {};
@@ -189,11 +189,11 @@ export function buildInvoiceTree(inv, cfg = getQvaliaConfig()) {
   return root;
 }
 
-export const toQvaliaJson = (inv, cfg) => ({ Invoice: nodeToJson(buildInvoiceTree(inv, cfg)) });
+export const toAccessPointJson = (inv, cfg) => ({ Invoice: nodeToJson(buildInvoiceTree(inv, cfg)) });
 export const toUblXml = (inv, cfg) => `<?xml version="1.0" encoding="UTF-8"?>\n${nodeToXml(buildInvoiceTree(inv, cfg))}\n`;
 
 // ---------------------------------------------------------------------------
-// Readiness: data Qvalia / Peppol needs before an invoice can be sent
+// Readiness: data the access point / Peppol needs before an invoice can be sent
 // ---------------------------------------------------------------------------
 export function sellerProblems(company) {
   const p = [];
@@ -240,9 +240,9 @@ export const buyerSnapshot = (c) => ({
 // ---------------------------------------------------------------------------
 // Client
 // ---------------------------------------------------------------------------
-export function requestInfo(inv, cfg = getQvaliaConfig()) {
+export function requestInfo(inv, cfg = getAccessPointConfig()) {
   const acct = cfg.accountRegNo || '{accountRegNo}';
-  const url = `${QVALIA_BASE[cfg.environment] || QVALIA_BASE.test}/transaction/${acct}/invoices/outgoing?delivery_method=${cfg.deliveryMethod || 'peppol'}`;
+  const url = `${AP_BASE[cfg.environment] || AP_BASE.test}/transaction/${acct}/invoices/outgoing?delivery_method=${cfg.deliveryMethod || 'peppol'}`;
   return {
     method: 'POST',
     url,
@@ -254,7 +254,7 @@ export function requestInfo(inv, cfg = getQvaliaConfig()) {
   };
 }
 
-/** Qvalia accepts 8–255 chars of [\w.:@+-]. Same key for every retry → safe retries, no duplicates. */
+/** the access point accepts 8–255 chars of [\w.:@+-]. Same key for every retry → safe retries, no duplicates. */
 export const idempotencyKey = (inv) => String(inv.idempotencyKey || inv.id).replace(/[^\w.:@+-]/g, '-').padEnd(8, '0').slice(0, 255);
 
 const SIM_ERRORS = [
@@ -269,9 +269,9 @@ const SIM_ERRORS = [
  *  { ok: true, http, integrationId, message, body }        on 200/201/409 (duplicate = already accepted)
  *  { ok: false, http, retry: boolean, error, body }       on failure
  */
-export async function sendInvoice(inv, { successRate = 0.85, cfg = getQvaliaConfig() } = {}) {
+export async function sendInvoice(inv, { successRate = 0.85, cfg = getAccessPointConfig() } = {}) {
   const req = requestInfo(inv, cfg);
-  const body = cfg.format === 'xml' ? toUblXml(inv, cfg) : JSON.stringify(toQvaliaJson(inv, cfg));
+  const body = cfg.format === 'xml' ? toUblXml(inv, cfg) : JSON.stringify(toAccessPointJson(inv, cfg));
 
   if (cfg.mode !== 'proxy') {
     await new Promise((r) => setTimeout(r, 400 + Math.random() * 600));

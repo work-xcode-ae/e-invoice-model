@@ -7,7 +7,7 @@ import {
 import PageHero from '../components/PageHero';
 import { submitRequirement } from '../services/api';
 import { packages, formatMoney } from '../data/packages';
-import { useLang } from '../i18n/LanguageContext';
+import { useLang, errText } from '../i18n/LanguageContext';
 
 const documents = [
   { icon: FileBadge2, title: 'Valid trade licence', d: 'Trade licence number and issuing authority of the company.' },
@@ -71,9 +71,11 @@ export default function Requirements() {
     e.preventDefault();
     if (!validate()) return;
     setLoading(true);
-    const res = await submitRequirement({ ...form, recommended: rec.name });
-    setLoading(false);
-    setDone(res.ref);
+    try {
+      const label = volumes.find((v) => v.v === form.volume)?.label;
+      const res = await submitRequirement({ ...form, volumeLabel: label, recommended: rec.name });
+      setDone(res.ref);
+    } catch (err) { setErrors({ form: err }); } finally { setLoading(false); }
   };
 
   return (
@@ -212,6 +214,7 @@ export default function Requirements() {
                       <textarea id="notes" className="input" value={form.notes} onChange={set('notes')} placeholder={t('E.g. multiple branches, Arabic invoices, self-billing, credit notes, custom integration…')} />
                     </div>
                   </div>
+                  {errors.form && <div className="alert error mt-2">{errText(t, errors.form)}</div>}
                   <button className="btn btn-primary btn-lg mt-3" disabled={loading}>
                     {loading ? <><Loader2 size={18} className="spin" /> {t('Submitting…')}</> : t('Submit requirements')}
                   </button>

@@ -8,9 +8,10 @@ import { consume, withLegacy, usageSummary } from './usage';
 import { addLog } from './logs';
 import { notify } from './notifications';
 import { list, normalizeItem } from './masterData';
-import { sendInvoice, getQvaliaConfig, sellerProblems, customerProblems, sellerSnapshot, buyerSnapshot } from './qvalia';
+import { sendInvoice, getAccessPointConfig, sellerProblems, customerProblems, sellerSnapshot, buyerSnapshot } from './accessPoint';
 import { taxRate } from '../data/ubl';
 import { standardRateOn } from './tax';
+import { dayOf } from '../utils/day';
 
 export const ACTIVE_STATUSES = ['Queued', 'Processing', 'Sent to White Label', 'Retrying'];
 export const MAX_RETRIES = 10;
@@ -28,7 +29,7 @@ const pad = (n, w = 6) => String(n).padStart(w, '0');
 
 // ---------- Totals ----------
 // Computed per VAT category exactly like the UBL TaxTotal / LegalMonetaryTotal, so the app and
-// the payload sent to Qvalia always agree. A document discount becomes one allowance per category.
+// the payload sent to the access point always agree. A document discount becomes one allowance per category.
 export function computeTotals(items, opts = {}) {
   const { discountPct = 0 } = opts;
   const lines = items.map((it) => {
@@ -137,7 +138,7 @@ export function packageCheck(user, count = 1) {
 }
 
 // ---------- Create (diagram 2A → 2D) ----------
-const addDays = (date, days) => { const d = new Date(`${date}T00:00:00`); d.setDate(d.getDate() + Number(days || 0)); return d.toISOString().slice(0, 10); };
+const addDays = (date, days) => { const d = new Date(`${date}T00:00:00`); d.setDate(d.getDate() + Number(days || 0)); return dayOf(d); };
 
 /**
  * Validates and queues invoices. Returns { created: [...], rejected: [{ index, ref, errors }], blocked }.
@@ -231,7 +232,7 @@ export function cancelInvoice(userId, invoiceId) {
 }
 
 // ---------- Background processor (diagram 2E–2G) ----------
-// Each tick advances invoices one step. The White Label step calls Qvalia (simulated or live via
+// Each tick advances invoices one step. The White Label step calls the access point (simulated or live via
 // the backend proxy) asynchronously; the result is written back when it arrives.
 const TAB_ID = Math.random().toString(36).slice(2);
 const inFlight = new Set();
@@ -257,7 +258,7 @@ function thresholdNotices(user, sub) {
   else if (pct >= 0.8) notify(user.id, { level: 'warning', key: 'You have used 80% of this month’s documents.', link: 'usage', dedupe: `use80-${period}` });
 }
 
-/** Write the Qvalia result back to the invoice (fresh read: the user may have changed meanwhile). */
+/** Write the the access point result back to the invoice (fresh read: the user may have changed meanwhile). */
 function applyResult(userId, invId, res) {
   const settings = getSettings();
   const users = getUsers();
@@ -337,7 +338,7 @@ export function tick() {
           return push('Processing', {}, 'Retry attempt {n} of {max}.', { n: inv.retryCount, max: MAX_RETRIES });
         case 'Processing': {
           if (elapsed < settings.phaseMs) return inv;
-          const cfg = getQvaliaConfig();
+          const cfg = getAccessPointConfig();
           const next = push('Sent to White Label', {}, 'POST to the access point /invoices/outgoing ({format}, Idempotency-Key).', { format: cfg.format.toUpperCase() });
           after.push(() => {
             addLog({ type: 'wl', userId: user.id, company: user.company?.name, action: 'Request sent to the access point', details: 'POST /transaction/{acct}/invoices/outgoing · {id} · {format}', vars: { id: inv.id, acct: cfg.accountRegNo || '{accountRegNo}', format: cfg.format.toUpperCase() } });
@@ -352,7 +353,7 @@ export function tick() {
           return next;
         }
         case 'Sent to White Label':
-          // Waiting for Qvalia. If the tab was closed mid-request, re-send (same Idempotency-Key → no duplicate).
+          // Waiting for the access point. If the tab was closed mid-request, re-send (same Idempotency-Key → no duplicate).
           if (elapsed > 60000 && ![...inFlight].some((k) => k.startsWith(`${user.id}:${inv.id}:`))) {
             return push('Retrying', { nextAttemptAt: t }, 'No response recorded. Re-sending with the same Idempotency-Key.');
           }

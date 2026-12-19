@@ -1,4 +1,6 @@
 // System admin → customer notifications (one company, a group, or everyone).
+import { LIVE } from './http';
+import * as live from './live';
 import { read, write, fail } from './api';
 import { notify } from './notifications';
 import { addLog } from './logs';
@@ -14,7 +16,7 @@ export const AUDIENCES = [
   { id: 'expired', label: 'Expired packages' },
   { id: 'selected', label: 'Selected companies' },
 ];
-export const LINKS = [
+const ALL_LINKS = [
   { id: '', label: 'No button' },
   { id: 'renew', label: 'Renew now' },
   { id: 'addon', label: 'Buy add-on' },
@@ -23,10 +25,14 @@ export const LINKS = [
   { id: 'support', label: 'Open support' },
 ];
 
+/** The add-on button is from the first version: add-ons are no longer sold. */
+export const LINKS = ALL_LINKS.filter((l) => l.id !== 'addon');
+
 export const getBroadcasts = () => read(BROADCASTS_KEY, []);
 
 /** Companies that a broadcast would reach. */
 export function recipients({ audience, packageId, selected = [] }) {
+  if (LIVE) return live.recipients({ audience, packageId, selected });
   const in7 = Date.now() + 7 * 86400000;
   return companyStats().filter((c) => {
     switch (audience) {
@@ -45,6 +51,7 @@ export function recipients({ audience, packageId, selected = [] }) {
 export function sendBroadcast({ audience, packageId, selected, level = 'info', title, message, link = '' }) {
   if (!String(title || '').trim()) throw fail('Title is required.');
   if (!String(message || '').trim()) throw fail('Message is required.');
+  if (LIVE) return live.sendBroadcast({ audience, packageId, selected, level, title: title.trim(), message: message.trim(), link });
   const to = recipients({ audience, packageId, selected });
   if (!to.length) throw fail('No companies match this audience.');
   const text = `${title.trim()} — ${message.trim()}`;

@@ -10,7 +10,7 @@ import { invoicesLeft } from '../../services/notifications';
 import { formatMoney } from '../../data/packages';
 import { fmtDate, fmtDateTime, STATUS_BADGE } from '../../utils/format';
 import { ManualInvoice, ExcelUpload, ApiPanel } from './InvoiceInputs';
-import QvaliaPayload from './QvaliaPayload';
+import AccessPointPayload from './AccessPointPayload';
 
 const STATUS_ICON = { Queued: Clock, Processing: Loader, 'Sent to White Label': Send, Retrying: RefreshCcw, Success: CheckCircle2, Failed: XCircle, Cancelled: Ban };
 const FILTERS = ['All', 'In progress', 'Success', 'Failed', 'Cancelled'];
@@ -78,7 +78,7 @@ export function InvoiceDetail({ inv, onClose, canAct = true, userId }) {
           <div className="summary-row total"><span>{t('Total')}</span><span>{formatMoney(inv.total)}</span></div>
         </div>
 
-        <QvaliaPayload inv={inv} userId={userId} />
+        <AccessPointPayload inv={inv} userId={userId} />
 
         {canAct && (
           <div className="flex gap-1 mt-2">

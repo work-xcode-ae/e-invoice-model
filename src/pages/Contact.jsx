@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { Mail, MapPin, Phone, Clock, Headphones, CheckCircle2, Loader2, Send } from 'lucide-react';
 import PageHero from '../components/PageHero';
 import { sendContactMessage } from '../services/api';
-import { useLang } from '../i18n/LanguageContext';
+import { useLang, errText } from '../i18n/LanguageContext';
+import { getPlatform } from '../services/platform';
 import { useSeo } from '../components/Brd';
 
 const topics = ['Sales & packages', 'Enterprise quote', 'Onboarding / EmaraTax linking', 'Technical support', 'API & integration', 'Billing & refunds', 'Other'];
@@ -10,7 +11,8 @@ const empty = { name: '', email: '', phone: '', company: '', topic: topics[0], m
 const initialTopic = () => (new URLSearchParams(window.location.search).get('enterprise') ? 'Enterprise quote' : topics[0]);
 
 export default function Contact() {
-  const { t } = useLang();
+  const { t, lang } = useLang();
+  const k = getPlatform().content.contact || {};
   const [form, setForm] = useState(() => ({ ...empty, topic: initialTopic() }));
   useSeo('contact');
   const [errors, setErrors] = useState({});
@@ -27,10 +29,11 @@ export default function Contact() {
     setErrors(er);
     if (Object.keys(er).length) return;
     setLoading(true);
-    const res = await sendContactMessage(form);
-    setLoading(false);
-    setTicket(res.ticket);
-    setForm(empty);
+    try {
+      const res = await sendContactMessage(form);
+      setTicket(res.ticket);
+      setForm(empty);
+    } catch (err) { setErrors({ message: err }); } finally { setLoading(false); }
   };
 
   return (
@@ -42,12 +45,12 @@ export default function Contact() {
             <h3>{t('Get in touch')}</h3>
             <p className="mb-2">{t('We answer most messages within one business day.')}</p>
             {[
-              { icon: Mail, title: 'Email', d: <a href="mailto:info@modelfc.ae" dir="ltr">info@modelfc.ae</a> },
-              { icon: Phone, title: 'Phone', d: <span dir="ltr">+971 2 000 0000</span> },
-              { icon: MapPin, title: 'Office', d: 'Al Wahda Commercial Tower, 15th Floor, Office 1504, Abu Dhabi, UAE' },
-              { icon: Clock, title: 'Working hours', d: 'Monday – Friday, 9:00 AM – 6:00 PM (GST)' },
-              { icon: Headphones, title: 'Support', d: 'First-line support for all customers, with 24/7 platform monitoring.' },
-            ].map(({ icon: Icon, title, d }) => (
+              { icon: Mail, title: 'Email', d: <a href={`mailto:${k.email}`} dir="ltr">{k.email}</a>, show: k.email },
+              { icon: Phone, title: 'Phone', d: <a href={`tel:${k.phone}`} dir="ltr">{k.phone}</a>, show: k.phone },
+              { icon: MapPin, title: 'Office', d: <>{(lang === 'ar' && k.addressAr) || k.addressEn}</>, show: k.addressEn },
+              { icon: Clock, title: 'Working hours', d: <>{(lang === 'ar' && k.hoursAr) || k.hoursEn}</>, show: k.hoursEn },
+              { icon: Headphones, title: 'Support', d: 'First-line support for all customers, with 24/7 platform monitoring.', show: true },
+            ].filter((x) => x.show).map(({ icon: Icon, title, d }) => (
               <div className="info-item" key={title}>
                 <div className="icon-box"><Icon size={20} /></div>
                 <div><h4>{t(title)}</h4><p>{typeof d === 'string' ? t(d) : d}</p></div>
@@ -92,7 +95,7 @@ export default function Contact() {
                 <div className="field full">
                   <label htmlFor="c-msg">{t('Message *')}</label>
                   <textarea id="c-msg" className={`input ${errors.message ? 'invalid' : ''}`} value={form.message} onChange={set('message')} />
-                  {errors.message && <span className="err">{t(errors.message)}</span>}
+                  {errors.message && <span className="err">{errText(t, errors.message)}</span>}
                 </div>
               </div>
               <button className="btn btn-primary btn-lg mt-3" disabled={loading}>

@@ -8,9 +8,9 @@ import { useLang } from '../i18n/LanguageContext';
 const DURATION = 5000;
 
 const steps = [
-  { icon: UserPlus, color: '#0f5c94', title: 'Create your account', text: 'Sign up with your work email or Google / Microsoft. It takes under a minute.' },
-  { icon: PackageCheck, color: '#1a86a6', title: 'Pick a package', text: 'Basic, Standard or Platinum, based on your monthly invoices and team size.' },
-  { icon: CreditCard, color: '#b07f3e', title: 'Pay with Stripe', text: 'Card, Apple Pay or Google Pay. Your subscription activates instantly.' },
+  { icon: UserPlus, color: '#0f5c94', title: 'Create your account', text: 'Sign up with your company email. It takes under a minute.' },
+  { icon: PackageCheck, color: '#1a86a6', title: 'Pick a package', text: 'Choose by your documents a month and the size of your team.' },
+  { icon: CreditCard, color: '#b07f3e', title: 'Pay securely', text: 'Pay by card, or by bank transfer for annual plans. Your subscription year starts on activation.' },
   { icon: Building2, color: '#092f58', title: 'Set up your company', text: 'Add trade licence and TRN, then link through EmaraTax to get your Peppol ID.' },
   { icon: FileText, color: '#1a86a6', title: 'Issue your invoice', text: 'Choose a customer, add items, and VAT and totals are done for you.' },
   { icon: Landmark, color: '#b07f3e', title: 'Delivered & reported', text: 'Validated, sent over Peppol to your buyer and reported to the FTA. You watch it live.' },
@@ -33,8 +33,8 @@ function PreviewAccount() {
     <div className="pv-center">
       <div className="pv-card" style={{ width: 300 }}>
         <div className="pv-title">{t('Create your account')}</div>
-        <Field label="Full name" value="Hazem Naim" />
-        <Field label="Work email" value="hazem@abctrading.ae" icon={Mail} typing />
+        <Field label="Full name" value="Ahmed Ali" />
+        <Field label="Work email" value="ahmed@abctrading.ae" icon={Mail} typing />
         <Field label="Password" value="••••••••••" icon={Lock} />
         <div className="pv-meter"><i /><i /><i /><i /></div>
         <div className="pv-btn">{t('Create account')}</div>

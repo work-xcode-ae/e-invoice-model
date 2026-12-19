@@ -3,6 +3,9 @@
 // Replace with an API call (GET /api/packages) once the backend is ready.
 
 // Set by services/tax.js from the system admin's Tax & VAT settings (live binding: importers see changes).
+import { LIVE, DB_EVENT } from '../services/http';
+import * as live from '../services/live';
+
 export let VAT_RATE = 0.05;
 export let PRICES_INCLUDE_VAT = false;
 export const setVatRate = (r) => { VAT_RATE = r; };
@@ -26,6 +29,7 @@ export const packages = [
     overagePrice: 1.5,
     setupFee: 0,
     setupFeeType: 'none',
+    freeDocs: 100,
     users: 1,
     entities: 1,
     linkMethods: ['Billing portal (web)'],
@@ -46,6 +50,7 @@ export const packages = [
     overagePrice: 1.25,
     setupFee: 250,
     setupFeeType: 'annual',
+    freeDocs: 100,
     users: 2,
     entities: 1,
     linkMethods: ['Billing portal (web)', 'Excel upload'],
@@ -66,6 +71,7 @@ export const packages = [
     overagePrice: 1,
     setupFee: 500,
     setupFeeType: 'annual',
+    freeDocs: 100,
     users: 5,
     entities: 1,
     linkMethods: ['Billing portal (web)', 'Excel upload', 'ERP API'],
@@ -73,7 +79,7 @@ export const packages = [
     consultingHours: 1,
     consultingDiscount: 10,
     popular: true,
-    features: ['Everything in Basic', '200 documents every month', 'ERP API access', '1 consulting hour per year'],
+    features: ['Everything in Basic', '200 documents every month', 'ERP API access'],
     featuresAr: [],
   },
   {
@@ -87,13 +93,14 @@ export const packages = [
     overagePrice: 0.75,
     setupFee: 1000,
     setupFeeType: 'one-time',
+    freeDocs: 100,
     users: 10,
     entities: 3,
     linkMethods: ['Billing portal (web)', 'Excel upload', 'ERP API', 'SFTP'],
     support: 'Dedicated support',
     consultingHours: 4,
     consultingDiscount: 20,
-    features: ['Everything in Pro', '500 documents every month', 'Up to 3 entities', '4 consulting hours per year'],
+    features: ['Everything in Pro', '500 documents every month', 'Up to 3 entities'],
     featuresAr: [],
   },
   {
@@ -108,6 +115,7 @@ export const packages = [
     overagePrice: 0,
     setupFee: 0,
     setupFeeType: 'one-time',
+    freeDocs: 100,
     users: 50,
     entities: 20,
     linkMethods: ['Billing portal (web)', 'Excel upload', 'ERP API', 'SFTP'],
@@ -140,7 +148,7 @@ const customPackages = () => {
 
 export const getPackage = (id) => {
   const key = ALIASES[id] || id;
-  return packages.find((p) => p.id === key) || customPackages().find((p) => p.id === key) || null;
+  return packages.find((p) => p.id === key) || (LIVE ? live.ownPackage(key) : customPackages().find((p) => p.id === key)) || null;
 };
 
 // ----- Admin overrides (price / limits / availability / texts), stored locally in this demo -----
@@ -149,6 +157,11 @@ export const DEFAULT_PACKAGES = packages.map((p) => ({ ...p, features: [...p.fea
 
 /** Re-applies admin overrides onto the shared `packages` array (mutated in place so every import sees it). */
 export function applyPackageOverrides() {
+  if (LIVE) { // prices and limits come from the API
+    const list = live.packageList();
+    if (list.length && (list.length !== packages.length || list.some((p, i) => p !== packages[i]))) packages.splice(0, packages.length, ...list);
+    return;
+  }
   let overrides = {};
   try { overrides = JSON.parse(localStorage.getItem(PACKAGES_KEY) || '{}'); } catch { /* ignore */ }
   // Packages the admin created are kept under _new.
@@ -161,8 +174,9 @@ export function applyPackageOverrides() {
   });
   extra.forEach((p) => packages.splice(packages.length - 1, 0, { active: true, ...p, ...(overrides[p.id] || {}) }));
 }
-applyPackageOverrides();
-if (typeof window !== 'undefined') window.addEventListener('storage', (e) => { if (e.key === PACKAGES_KEY) applyPackageOverrides(); });
+if (!LIVE) applyPackageOverrides();
+if (LIVE && typeof window !== 'undefined') window.addEventListener(DB_EVENT, applyPackageOverrides);
+else if (typeof window !== 'undefined') window.addEventListener('storage', (e) => { if (e.key === PACKAGES_KEY) applyPackageOverrides(); });
 
 export const activePackages = () => packages.filter((p) => p.active !== false);
 

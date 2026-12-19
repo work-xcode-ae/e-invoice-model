@@ -3,24 +3,27 @@ import { useMemo, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Lock, CheckCircle2, Upload, FileDown, AlertTriangle } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { LIVE } from '../../services/http';
+import LiveFinance from './LiveFinance';
 import { useLang, errText } from '../../i18n/LanguageContext';
 import { useDbVersion } from '../../hooks/useDb';
 import { PageTitle } from '../admin/Admin';
 import ReportGrid from '../../components/ReportGrid';
 import { allDocsWithCompany } from '../../services/modelDocs';
-import { getReconciliations, importPartnerInvoice, resolveDifference } from '../../services/integration';
+import { getReconciliations, importPartnerInvoice, parsePartnerRows, resolveDifference } from '../../services/integration';
 import { staffKpis } from '../../services/tasks';
 import { crmReport, LEAD_STAGES } from '../../services/crm';
 import { getCommissions } from '../../services/partners';
+import { partnersOn } from '../../services/platform';
 import { read, write } from '../../services/api';
 import { addAudit } from '../../services/audit';
 import { formatMoney } from '../../data/packages';
 import { fmtDate, fmtDateTime } from '../../utils/format';
 import { exportCsv } from '../../services/exporters';
+import { dayOf, monthOf } from '../../utils/day';
 
 const CLOSED_KEY = 'mei_closed_months';
-const monthOf = (d) => String(d).slice(0, 7);
-const thisMonth = () => new Date().toISOString().slice(0, 7);
+const thisMonth = () => monthOf();
 const TYPE_OF = (l, d) => (l.kind === 'overage' ? 'Extra documents' : l.kind === 'setup' ? 'Setup fees' : l.kind === 'discount' ? 'Discounts' : l.kind === 'credit' && d.type === 'Invoice' ? 'Discounts' : l.kind === 'ad' ? 'Advertising' : l.kind === 'consulting' ? 'Consulting' : d.kind === 'Upgrade' ? 'Upgrades' : d.kind === 'Renewal' ? 'Renewals' : d.kind === 'Enterprise' || d.kind === 'Manual' ? 'Enterprise and manual' : 'New subscriptions');
 
 /** Months covered by an annual subscription line from its invoice date (straight-line recognition). */
@@ -54,20 +57,22 @@ function revenueFor(month) {
   return { rows: list, deferredBalance: +deferredBalance.toFixed(2), vat: +vat.toFixed(2), docs: docs.filter((d) => monthOf(d.date) === month) };
 }
 
-export function AdminFinance() {
+export function AdminFinance() { return LIVE ? <LiveFinance /> : <SampleFinance />; }
+
+function SampleFinance() {
   const { t } = useLang();
   const { staffLevel } = useAuth();
   useDbVersion();
   const lv = staffLevel('reports');
   const TABS = [
-    ['revenue', 'Monthly revenue', ['full']], ['vat', 'VAT payable', ['full']], ['aging', 'Debt aging', ['full']], ['discounts', 'Discounts granted', ['full']],
-    ['profit', 'Sales and profit', ['full']], ['recon', 'Reconciliation', ['full', 'tech']], ['kpi', 'Staff performance', ['full', 'own']], ['crm', 'CRM', ['full']],
+    ['revenue', 'Monthly revenue', ['full', 'finance']], ['vat', 'VAT payable', ['full', 'finance']], ['aging', 'Debt aging', ['full', 'finance']], ['discounts', 'Discounts granted', ['full', 'finance']],
+    ['profit', 'Sales and profit', staffLevel('profit') ? ['full'] : []], ['recon', 'Reconciliation', ['full', 'finance']], ['kpi', 'Staff performance', ['full', 'own', 'finance', 'tech']], ['crm', 'CRM', ['full', 'own']],
   ].filter(([, , who]) => who.includes(lv));
   const [params, setParams] = useSearchParams();
   const tab = TABS.some(([k]) => k === params.get('tab')) ? params.get('tab') : TABS[0]?.[0];
   return (
     <>
-      <PageTitle title="Finance and management reports" sub="Revenue for the accounts, VAT, aging, reconciliation with the technical partner, staff performance and CRM." />
+      <PageTitle title="Finance and management reports" sub="Revenue for the accounts, VAT, aging, reconciliation with the access point, staff performance and CRM." />
       <div className="subtabs mb-2">{TABS.map(([k, l]) => <button key={k} className={tab === k ? 'on' : ''} onClick={() => setParams({ tab: k })}>{t(l)}</button>)}</div>
       {tab === 'revenue' && <Revenue />}
       {tab === 'vat' && <Vat />}
@@ -75,7 +80,7 @@ export function AdminFinance() {
       {tab === 'discounts' && <Discounts />}
       {tab === 'profit' && <Profit />}
       {tab === 'recon' && <Recon />}
-      {tab === 'kpi' && <Kpi own={lv === 'own'} />}
+      {tab === 'kpi' && <Kpi own={lv !== 'full'} />}
       {tab === 'crm' && <Crm />}
     </>
   );
@@ -128,7 +133,7 @@ function Revenue() {
 function Vat() {
   const { t } = useLang();
   const [from, setFrom] = useState(`${thisMonth()}-01`);
-  const [to, setTo] = useState(new Date().toISOString().slice(0, 10));
+  const [to, setTo] = useState(dayOf());
   const rows = allDocsWithCompany().filter((d) => d.date.slice(0, 10) >= from && d.date.slice(0, 10) <= to).map((d) => {
     const s = d.type === 'Credit note' ? -1 : 1;
     return { date: d.date, id: d.id, type: d.type, company: d.company, trn: d.customer.trn || '—', net: s * d.subtotal, vat: s * d.vat, total: s * d.total };
@@ -168,20 +173,21 @@ function Discounts() {
 function Profit() {
   const { t } = useLang();
   const recs = getReconciliations();
-  const months = Array.from({ length: 6 }, (_, i) => { const d = new Date(); d.setMonth(d.getMonth() - 5 + i); return d.toISOString().slice(0, 7); });
-  const cms = getCommissions();
+  const months = Array.from({ length: 6 }, (_, i) => { const d = new Date(); d.setMonth(d.getMonth() - 5 + i); return monthOf(d); });
+  const withPartners = partnersOn();
+  const cms = withPartners ? getCommissions() : [];
   const rows = months.map((m) => {
     const r = revenueFor(m);
     const revenue = r.rows.reduce((s, x) => s + x.net, 0);
     const cost = recs[m]?.partnerInvoice?.amount || 0;
     const comm = cms.filter((c) => monthOf(c.paidAt) === m && !['Cancelled'].includes(c.status)).reduce((s, c) => s + c.amount, 0);
-    return { month: m, revenue: +revenue.toFixed(2), cost: +cost.toFixed(2), commissions: +comm.toFixed(2), profit: +(revenue - cost - comm).toFixed(2), margin: revenue ? ((revenue - cost - comm) / revenue) * 100 : 0, actual: recs[m] ? t('Actual') : t('No partner invoice yet') };
+    return { month: m, revenue: +revenue.toFixed(2), cost: +cost.toFixed(2), commissions: +comm.toFixed(2), profit: +(revenue - cost - comm).toFixed(2), margin: revenue ? ((revenue - cost - comm) / revenue) * 100 : 0, actual: recs[m] ? t('Actual') : t('No access point invoice yet') };
   });
   return (
     <div className="card">
       <ReportGrid title={t('Sales and profit')} fileName="profit" rows={rows} totals
-        columns={[{ key: 'month', label: 'Month' }, { key: 'revenue', label: 'Net revenue', type: 'money' }, { key: 'cost', label: 'Technical partner cost', type: 'money' }, { key: 'commissions', label: 'Partner commissions', type: 'money' }, { key: 'profit', label: 'Profit', type: 'money' }, { key: 'margin', label: 'Margin', type: 'percent' }, { key: 'actual', label: 'Cost source' }]} />
-      <p className="muted mt-1 mb-0" style={{ fontSize: 12.5 }}>{t('Uses the actual cost from the technical partner’s monthly invoice (Reconciliation) and deducts partner commissions. Visible to the manager and the owner only.')}</p>
+        columns={[{ key: 'month', label: 'Month' }, { key: 'revenue', label: 'Net revenue', type: 'money' }, { key: 'cost', label: 'Access point cost', type: 'money' }, ...(withPartners ? [{ key: 'commissions', label: 'Partner commissions', type: 'money' }] : []), { key: 'profit', label: 'Profit', type: 'money' }, { key: 'margin', label: 'Margin', type: 'percent' }, { key: 'actual', label: 'Cost source' }]} />
+      <p className="muted mt-1 mb-0" style={{ fontSize: 12.5 }}>{t(withPartners ? 'Uses the actual cost from the access point’s monthly invoice (Reconciliation) and deducts partner commissions. Visible to the manager only.' : 'Uses the actual cost from the access point’s monthly invoice (Reconciliation). Visible to the manager only.')}</p>
     </div>
   );
 }
@@ -194,25 +200,49 @@ function Recon() {
   const [note, setNote] = useState({});
   const [err, setErr] = useState('');
   const rec = recs[m];
-  const imp = () => { try { setErr(''); importPartnerInvoice(m); } catch (e) { setErr(e); } };
+  const [doc, setDoc] = useState({ number: '', amount: '' });
+  const imp = async (file) => {
+    if (!file) return;
+    try {
+      setErr('');
+      const XLSX = await import('xlsx');
+      const wb = XLSX.read(await file.arrayBuffer());
+      const raw = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: '' });
+      importPartnerInvoice(m, { file: { rows: parsePartnerRows(raw), number: doc.number.trim(), amount: doc.amount } });
+    } catch (e) { setErr(e.key ? e : Object.assign(new Error(''), { key: 'The file could not be read. Use an Excel or CSV file.' })); }
+  };
+  const template = async () => {
+    const XLSX = await import('xlsx');
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['TIN', 'Company', 'Documents', 'Linked'], ['1001234567', 'Example Trading LLC', 120, 'Yes']]), 'Invoice');
+    XLSX.writeFile(wb, 'access-point-invoice-template.xlsx');
+  };
+  const yn = (v) => (v === null || v === undefined ? '—' : t(v ? 'Yes' : 'No'));
   return (
     <div className="card">
       <div className="flex between items-center wrap gap-1 mb-2">
         <div className="flex gap-1 items-center"><MonthPick value={m} onChange={setM} />{keys.map((k) => <button key={k} className={`chip ${k === m ? 'on' : ''}`} onClick={() => setM(k)}>{k}</button>)}</div>
-        <button className="btn btn-outline btn-sm" onClick={imp}><Upload size={14} /> {t(rec ? 'Import again' : 'Import the partner’s invoice')}</button>
+        <div className="flex gap-1 items-center wrap">
+          <input className="input input-sm" dir="ltr" style={{ maxWidth: 140 }} placeholder={t('Invoice number')} value={doc.number} onChange={(e) => setDoc({ ...doc, number: e.target.value })} />
+          <input className="input input-sm" type="number" dir="ltr" style={{ maxWidth: 120 }} placeholder={t('Amount')} value={doc.amount} onChange={(e) => setDoc({ ...doc, amount: e.target.value })} />
+          <button className="btn btn-outline btn-sm" onClick={template}>{t('Download template')}</button>
+          <label className="btn btn-primary btn-sm"><Upload size={14} /> {t(rec ? 'Import again' : 'Import the access point’s invoice')}<input type="file" hidden accept=".xlsx,.xls,.csv" onChange={(e) => { imp(e.target.files[0]); e.target.value = ''; }} /></label>
+        </div>
       </div>
       {err && <div className="alert error mb-2">{errText(t, err)}</div>}
-      {!rec ? <p className="muted">{t('No invoice from the technical partner for this month yet.')}</p> : (
+      {!rec ? <p className="muted">{t('No invoice from the access point for this month yet.')}</p> : (
         <>
+          {rec.demo && <div className="alert info mb-2">{t('Demo figures. Import the real file to replace them.')}</div>}
           <div className="kv-grid mb-2">
-            <div><span>{t('Partner invoice')}</span><b dir="ltr">{rec.partnerInvoice.number}</b></div>
+            <div><span>{t('Linked customers: ours / theirs')}</span><b dir="ltr">{rec.rows.filter((r) => r.linkedOurs).length} / {rec.rows.filter((r) => r.linkedTheirs).length}</b></div>
+            <div><span>{t('Access point invoice')}</span><b dir="ltr">{rec.partnerInvoice.number}</b></div>
             <div><span>{t('Documents billed')}</span><b dir="ltr">{rec.partnerInvoice.docs.toLocaleString()}</b></div>
             <div><span>{t('Amount')}</span><b dir="ltr">{formatMoney(rec.partnerInvoice.amount)}</b></div>
             <div><span>{t('Differences')}</span><b>{rec.rows.filter((r) => r.status === 'Difference').length} {t('open')} · {rec.rows.filter((r) => r.status === 'Resolved').length} {t('resolved')}</b></div>
           </div>
-          <ReportGrid key={m + rec.importedAt} title={t('Reconciliation {m}', { m })} fileName={`reconciliation-${m}`} meta={[rec.partnerInvoice.number]} rows={rec.rows} columns={[{ key: 'company', label: 'Customer' }, { key: 'ours', label: 'Our count', type: 'number' }, { key: 'theirs', label: 'Partner count', type: 'number' }, { key: 'diff', label: 'Difference', type: 'number' }, { key: 'status', label: 'Status', type: 'badge' }, { key: 'note', label: 'Note' }]} />
+          <ReportGrid key={m + rec.importedAt} title={t('Reconciliation {m}', { m })} fileName={`reconciliation-${m}`} meta={[rec.partnerInvoice.number]} rows={rec.rows} columns={[{ key: 'company', label: 'Customer' }, { key: 'ours', label: 'Our count', type: 'number' }, { key: 'theirs', label: 'Access point count', type: 'number' }, { key: 'diff', label: 'Difference', type: 'number' }, { key: 'linkedOurs', label: 'Linked (ours)', format: yn }, { key: 'linkedTheirs', label: 'Linked (theirs)', format: yn }, { key: 'status', label: 'Status', type: 'badge' }, { key: 'note', label: 'Note' }]} />
           {rec.rows.filter((r) => r.status === 'Difference').map((r) => (
-            <div key={r.customerId} className="flex gap-1 items-center mt-1"><AlertTriangle size={15} color="#f59e0b" /><b>{r.company}</b><span className="muted">({r.diff > 0 ? '+' : ''}{r.diff})</span><input className="input input-sm" placeholder={t('How was it resolved?')} value={note[r.customerId] || ''} onChange={(e) => setNote({ ...note, [r.customerId]: e.target.value })} /><button className="btn btn-outline btn-sm" onClick={() => { try { resolveDifference(m, r.customerId, note[r.customerId]); } catch (e) { setErr(e); } }}><CheckCircle2 size={14} /> {t('Resolve')}</button></div>
+            <div key={r.customerId} className="flex gap-1 items-center mt-1"><AlertTriangle size={15} color="#f59e0b" /><b>{r.company}</b><span className="muted">({r.diff > 0 ? '+' : ''}{r.diff}{r.linkedTheirs !== null && r.linkedTheirs !== undefined && r.linkedTheirs !== r.linkedOurs ? ` · ${t('linking status differs')}` : ''})</span><input className="input input-sm" placeholder={t('How was it resolved?')} value={note[r.customerId] || ''} onChange={(e) => setNote({ ...note, [r.customerId]: e.target.value })} /><button className="btn btn-outline btn-sm" onClick={() => { try { resolveDifference(m, r.customerId, note[r.customerId]); } catch (e) { setErr(e); } }}><CheckCircle2 size={14} /> {t('Resolve')}</button></div>
           ))}
           <p className="muted mt-1 mb-0" style={{ fontSize: 12.5 }}>{t('Imported {date}. Every difference has a status and a task.', { date: fmtDateTime(rec.importedAt, locale) })}</p>
         </>

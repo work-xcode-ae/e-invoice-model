@@ -1,6 +1,8 @@
 // Audit trail (ADM-06): who did what, when, with the value before and after.
 // Append-only: this module has no update or delete. The real backend keeps it in a table the app
 // cannot UPDATE or DELETE (database permissions), and the API exposes read only.
+import { LIVE } from './http';
+import * as live from './live';
 import { read, write } from './api';
 
 const KEY = 'mei_audit';
@@ -23,6 +25,7 @@ const clip = (v) => {
 
 /** Record one operation. `before` / `after` can be any value; they are stored as JSON text. */
 export function addAudit({ area, action, entity = '', before, after, actor, vars }) {
+  if (LIVE) return; // the API writes its own log
   const list = read(KEY, []);
   const who = actor || actorFromSession();
   list.unshift({

@@ -3,13 +3,16 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { MessageCircle, X, Send, Play, Megaphone, Cookie } from 'lucide-react';
+import { LIVE } from '../services/http';
+import * as live from '../services/live';
 import { useLang } from '../i18n/LanguageContext';
 import { getPlatform, localized } from '../services/platform';
 import { liveAds, trackView, trackClick } from '../services/ads';
 import { createLead } from '../services/crm';
 import { useDbVersion } from '../hooks/useDb';
+import { dayOf } from '../utils/day';
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => dayOf();
 
 export function NewsTicker() {
   const { t, lang } = useLang();
@@ -47,20 +50,18 @@ export function AdSlot({ placement }) {
 
 /** The video only loads after the visitor clicks play, so the page stays fast. */
 export function VideoSlot() {
-  const { t, lang } = useLang();
+  const { lang } = useLang();
   const p = getPlatform();
-  const [which, setWhich] = useState('short');
   const [playing, setPlaying] = useState(false);
+  useEffect(() => { setPlaying(false); }, [lang]); // each language has its own video (WEB-07)
   if (!p.features.video) return null;
-  const v = p.video[which];
+  const v = p.video[lang === 'ar' ? 'ar' : 'en'];
+  if (!v?.url) return null;
   return (
     <div>
       <div className="video-slot">
         {playing ? <video src={v.url} poster={v.poster || undefined} controls autoPlay preload="none" />
-          : <button type="button" className="play" onClick={() => setPlaying(true)}><span><Play size={30} /></span>{localized(v, 'title', lang, t)}</button>}
-      </div>
-      <div className="video-tabs">
-        {['short', 'full'].map((k) => <button key={k} type="button" className={`chip ${which === k ? 'on' : ''}`} onClick={() => { setWhich(k); setPlaying(false); }}>{localized(p.video[k], 'title', lang, t)}</button>)}
+          : <button type="button" className="play" onClick={() => setPlaying(true)}><span><Play size={30} /></span>{v.title}</button>}
       </div>
     </div>
   );
@@ -101,6 +102,8 @@ export function WhatsAppButton() {
 
 // ---------- Cookie consent: no analytics script before consent ----------
 const CONSENT_KEY = 'mei_cookie_consent';
+/** A random number for the record of the consent. It says nothing about the person. */
+const visitorId = () => { try { const k = 'mei_visitor'; let v = localStorage.getItem(k); if (!v) { v = crypto.randomUUID(); localStorage.setItem(k, v); } return v; } catch { return crypto.randomUUID(); } };
 export const getConsent = () => { try { return JSON.parse(localStorage.getItem(CONSENT_KEY) || 'null'); } catch { return null; } };
 function loadScripts(c) {
   if (c?.analytics && !window.__meiAnalytics) {
@@ -123,7 +126,7 @@ export function CookieBanner() {
     return () => window.removeEventListener('mei-cookie-settings', open);
   }, []);
   if (c || !getPlatform().features.cookieBanner) return null;
-  const save = (v) => { const val = { necessary: true, ...v, at: new Date().toISOString() }; localStorage.setItem(CONSENT_KEY, JSON.stringify(val)); setC(val); };
+  const save = (v) => { const val = { necessary: true, ...v, at: new Date().toISOString() }; try { localStorage.setItem(CONSENT_KEY, JSON.stringify(val)); } catch { /* asked again next time */ } setC(val); if (LIVE) live.consent(visitorId(), !!val.analytics); };
   return (
     <div className="cookie-bar" role="dialog" aria-label={t('Cookies')}>
       <div className="flex items-center gap-1"><Cookie size={20} color="#b07f3e" /><b>{t('We use cookies')}</b></div>

@@ -9,13 +9,14 @@ import { useLang } from '../../i18n/LanguageContext';
 import { createInvoices, computeTotals } from '../../services/invoices';
 import { updateUser } from '../../services/api';
 import { list } from '../../services/masterData';
-import { customerProblems } from '../../services/qvalia';
+import { customerProblems } from '../../services/accessPoint';
 import { formatMoney } from '../../data/packages';
 import { TAX_CATEGORIES, UNIT_CODES, taxRate } from '../../data/ubl';
 import { CustomerForm, ItemForm } from './MasterForms';
+import { dayOf } from '../../utils/day';
 
-const today = () => new Date().toISOString().slice(0, 10);
-const addDays = (date, n) => { const d = new Date(`${date}T00:00:00`); d.setDate(d.getDate() + Number(n || 0)); return d.toISOString().slice(0, 10); };
+const today = () => dayOf();
+const addDays = (date, n) => { const d = new Date(`${date}T00:00:00`); d.setDate(d.getDate() + Number(n || 0)); return dayOf(d); };
 
 /** Translate a validation error; field lists ("TRN or Peppol ID, city") are translated piece by piece. */
 export const errorText = (t, e) => {

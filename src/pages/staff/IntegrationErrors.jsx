@@ -1,19 +1,24 @@
 // IT view (INT-01, INT-04): every integration failure with its log and task; usage reading controls.
 import { useState } from 'react';
 import { CheckCircle2, RefreshCcw, AlertTriangle, Loader2 } from 'lucide-react';
+import { LIVE } from '../../services/http';
 import { useLang, errText } from '../../i18n/LanguageContext';
 import { useDbVersion } from '../../hooks/useDb';
 import { getIntegrationErrors, resolveIntegrationError, syncAllUsage, syncUsage } from '../../services/integration';
 import { allDocsWithCompany, sendEInvoice } from '../../services/modelDocs';
 import { getUsers } from '../../services/api';
+import { jobsStatus, runJobs } from '../../services/jobs';
 import { fmtDateTime } from '../../utils/format';
 
-export default function IntegrationErrors() {
+export default function IntegrationErrors() { return LIVE ? null : <SampleErrors />; }
+
+function SampleErrors() {
   const { t, locale } = useLang();
   useDbVersion();
   const [busy, setBusy] = useState('');
   const [err, setErr] = useState('');
   const errors = getIntegrationErrors();
+  const jobs = jobsStatus();
   const rejected = allDocsWithCompany().filter((d) => d.einvoice?.status === 'Rejected');
   const active = getUsers().filter((u) => u.subscription?.ledger);
   const simulate = async () => { setBusy('f'); setErr(''); try { await syncUsage(active[0]?.id, { manual: true, fail: true }); } catch (e) { setErr(e); } finally { setBusy(''); } };
@@ -21,11 +26,12 @@ export default function IntegrationErrors() {
     <div className="grid" style={{ gap: 16, marginTop: 16 }}>
       <div className="card">
         <div className="flex between items-center wrap gap-1 mb-2">
-          <h3 className="mb-0">{t('Usage readings from the technical partner')}</h3>
+          <h3 className="mb-0">{t('Usage readings from the access point')}</h3>
           <div className="flex gap-1"><button className="btn btn-outline btn-sm" onClick={() => syncAllUsage()}><RefreshCcw size={14} /> {t('Read all now')}</button><button className="btn btn-outline btn-sm" disabled={busy === 'f'} onClick={simulate}>{busy === 'f' ? <Loader2 size={14} className="spin" /> : <AlertTriangle size={14} />} {t('Simulate a failed reading')}</button></div>
         </div>
         {err && <div className="alert warn mb-2">{errText(t, err)}</div>}
         <p className="muted mb-0" style={{ fontSize: 13 }}>{t('{n} active customers are read every hour. Customers can also press “Refresh now”.', { n: active.length })}</p>
+        <p className="muted mt-1 mb-0" style={{ fontSize: 13 }}>{t('Scheduled jobs (readings, renewals, reminders, expiry, escalation) last ran {time}.', { time: jobs.at ? fmtDateTime(new Date(jobs.at).toISOString(), locale) : '—' })} <button className="link-btn" onClick={() => runJobs({ force: true })}>{t('Run now')}</button>{jobs.errors?.length > 0 && <span className="text-danger" dir="ltr"> {jobs.errors.join(' · ')}</span>}</p>
       </div>
       <div className="card">
         <h3>{t('Model e-invoices rejected')}</h3>

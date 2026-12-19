@@ -36,14 +36,12 @@ export default function Packages() {
     ['Monthly price', ...list.map((p) => (p.custom ? 'Custom' : formatMoney(p.price)))],
     ['Annual price', ...list.map((p) => (p.custom ? 'Custom' : formatMoney(p.annualPrice)))],
     ['Documents / month', ...list.map((p) => (p.custom ? 'Custom' : Number(p.transactions).toLocaleString()))],
-    ['Free documents / year', ...list.map(() => String(du.freeDocs))],
+    ['Free documents / year', ...list.map((p) => String(p.freeDocs ?? du.freeDocs))],
     ['Price per extra document', ...list.map((p) => (p.custom ? 'Custom' : formatMoney(p.overagePrice)))],
     ['Setup fee', ...list.map((p) => (Number(p.setupFee) ? `${formatMoney(p.setupFee)} · ${t(p.setupFeeType === 'annual' ? 'yearly' : 'once')}` : false))],
     ['Users', ...list.map((p) => String(p.users))],
     ['Entities', ...list.map((p) => String(p.entities))],
     ...['Billing portal (web)', 'Excel upload', 'ERP API', 'SFTP'].map((m) => [m, ...list.map((p) => (p.linkMethods || []).includes(m))]),
-    ['Consulting hours / year', ...list.map((p) => (p.consultingHours ? String(p.consultingHours) : false))],
-    ['Consulting discount', ...list.map((p) => (p.consultingDiscount ? `${p.consultingDiscount}%` : false))],
     ['Support', ...list.map((p) => p.support)],
     ['Payment', ...list.map((p) => (p.custom ? 'Bank transfer' : 'Card · bank transfer for annual'))],
   ];
@@ -51,6 +49,7 @@ export default function Packages() {
   return (
     <>
       <PageHero
+        image={page.heroImage}
         title={page.title || t('Packages & Pricing')}
         subtitle={page.subtitle || t(vatNote().included ? 'Prices in AED, including {rate}% VAT. Monthly or annual, upgrade anytime.' : vatNote().rate ? 'Prices in AED, excluding {rate}% VAT. Monthly or annual, upgrade anytime.' : 'Prices in AED. Monthly or annual, upgrade anytime.', { rate: vatNote().rate })}
         overlap

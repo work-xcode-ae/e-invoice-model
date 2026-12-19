@@ -14,6 +14,7 @@ export function useAlertAction() {
       case 'addon': navigate('/dashboard?tab=usage'); break;
       case 'usage': navigate('/dashboard?tab=usage'); break;
       case 'journey': navigate('/dashboard?tab=journey'); break;
+      case 'arrears': navigate('/dashboard?tab=arrears'); break;
       case 'invoices-model': navigate('/dashboard?tab=invoices-model'); break;
       case 'consulting': navigate('/dashboard?tab=consulting'); break;
       case 'security': navigate('/dashboard?tab=security'); break;

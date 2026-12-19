@@ -1,5 +1,5 @@
 // Master data per company: customers (buyer parties), items (products & services), categories.
-// Fields follow what a UBL / Peppol invoice needs (see services/qvalia.js).
+// Fields follow what a UBL / Peppol invoice needs (see services/accessPoint.js).
 import { updateUser, fail } from './api';
 import { addLog } from './logs';
 import { taxRate } from '../data/ubl';

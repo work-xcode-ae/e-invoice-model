@@ -12,6 +12,7 @@ import { stageOf, STAGE_BADGE } from '../../services/lifecycle';
 import { exportExcel } from '../../services/exporters';
 import { formatMoney } from '../../data/packages';
 import { fmtDate, fmtDateTime } from '../../utils/format';
+import { monthOf } from '../../utils/day';
 
 const P_BADGE = { Applied: 'orange', 'Under review': 'blue', 'Plan assigned': 'purple', Active: 'green', Suspended: 'red', Rejected: 'gray' };
 const C_BADGE = { Held: 'orange', Due: 'blue', 'In statement': 'purple', Paid: 'green', Cancelled: 'gray', Reversal: 'red' };
@@ -151,7 +152,7 @@ function CommissionList() {
 function Statements({ edit }) {
   const { t, locale } = useLang();
   const [pid, setPid] = useState('');
-  const [period, setPeriod] = useState(new Date().toISOString().slice(0, 7));
+  const [period, setPeriod] = useState(monthOf());
   const [inv, setInv] = useState({});
   const [ref, setRef] = useState({});
   const [err, setErr] = useState('');

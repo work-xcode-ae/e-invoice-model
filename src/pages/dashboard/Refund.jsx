@@ -10,21 +10,21 @@ const STEPS = ['Pending', 'Approved', 'Credit note', 'Refunded'];
 
 function RefundTracker({ r }) {
   const { t, locale } = useLang();
-  const reached = (st) => r.history.some((h) => h.status === st) || (st === 'Approved' && r.status === 'Processing');
+  const reached = (st) => r.history.some((h) => h.status === st) || (st === 'Approved' && r.status === 'Approved');
   return (
     <div className="refund-card">
       <div className="flex between items-center wrap gap-1">
         <div>
           <strong dir="ltr">{r.id}</strong> <span className={`badge ${STATUS_BADGE[r.status] || 'blue'}`}>{t(r.status)}</span>
-          <div className="muted" style={{ fontSize: 13 }}>{t('Requested {date}', { date: fmtDate(r.requestedAt, locale) })} · {formatMoney(r.amount)} · {t(r.packageName)}</div>
+          <div className="muted" style={{ fontSize: 13 }}>{t('Requested {date}', { date: fmtDate(r.requestedAt, locale) })} · {formatMoney(r.amount)}{r.packageName ? ` · ${t(r.packageName)}` : ''}</div>
         </div>
       </div>
       {r.status !== 'Rejected' ? (
         <div className="stepper">
           {STEPS.map((st, i) => (
-            <div key={st} className={`st ${reached(st) ? 'done' : ''} ${r.status === 'Processing' && st === 'Refunded' ? 'current' : ''}`}>
-              <span className="st-dot">{reached(st) ? <CheckCircle2 size={14} /> : r.status === 'Processing' && st === 'Refunded' ? <Loader2 size={14} className="spin" /> : i + 1}</span>
-              <span>{t(st === 'Pending' ? 'Request received' : st === 'Approved' ? 'Approved' : st === 'Credit note' ? 'Credit note issued' : r.status === 'Refund initiated' ? 'Bank transfer back' : 'Refunded to your card')}</span>
+            <div key={st} className={`st ${reached(st) ? 'done' : ''} ${r.status === 'Approved' && st === 'Refunded' ? 'current' : ''}`}>
+              <span className="st-dot">{reached(st) ? <CheckCircle2 size={14} /> : r.status === 'Approved' && st === 'Refunded' ? <Loader2 size={14} className="spin" /> : i + 1}</span>
+              <span>{t(st === 'Pending' ? 'Request received' : st === 'Approved' ? 'Approved' : st === 'Credit note' ? 'Credit note issued' : r.method === 'Bank transfer' ? 'Bank transfer back' : 'Refunded to your card')}</span>
             </div>
           ))}
         </div>
@@ -62,7 +62,7 @@ export default function RefundSection() {
   const { user } = useAuth();
   const { t } = useLang();
   const [open, setOpen] = useState(false);
-  const [form, setForm] = useState({ reason: '', comments: '', attachments: [] });
+  const [form, setForm] = useState({ reason: '', comments: '', files: [] });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const refunds = user.refunds || [];
@@ -75,7 +75,7 @@ export default function RefundSection() {
     setError(null); setBusy(true);
     try {
       await requestRefund(user, form);
-      setOpen(false); setForm({ reason: '', comments: '', attachments: [] });
+      setOpen(false); setForm({ reason: '', comments: '', files: [] });
     } catch (err) { setError(err); }
     finally { setBusy(false); }
   };
@@ -112,9 +112,10 @@ export default function RefundSection() {
               <label>{t('Supporting files (if needed)')}</label>
               <label className="file-pick">
                 <Paperclip size={16} /> {t('Attach files')}
-                <input type="file" multiple hidden onChange={(e) => setForm({ ...form, attachments: [...form.attachments, ...[...e.target.files].map((f) => f.name)] })} />
+                <input type="file" multiple hidden accept=".pdf,.jpg,.jpeg,.png" onChange={(e) => { const add = [...e.target.files]; e.target.value = ''; setForm({ ...form, files: [...form.files, ...add].slice(0, 5) }); }} />
               </label>
-              {form.attachments.length > 0 && <div className="rp-list mt-1">{form.attachments.map((n) => <span key={n} className="chip-mini" dir="ltr">{n}</span>)}</div>}
+              <span className="hint">{t('PDF, JPG or PNG, at most 5 files.')}</span>
+              {form.files.length > 0 && <div className="rp-list mt-1">{form.files.map((f, i) => <span key={f.name + i} className="chip-mini" dir="ltr">{f.name} <button type="button" className="icon-btn" aria-label={t('Remove')} onClick={() => setForm({ ...form, files: form.files.filter((_, j) => j !== i) })}>×</button></span>)}</div>}
             </div>
           </div>
           {error && <div className="alert error mt-2"><AlertCircle size={18} /> {errText(t, error)}</div>}

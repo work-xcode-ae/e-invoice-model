@@ -1,30 +1,35 @@
 // Customer portal (CUS-01..CUS-06, REG-06..REG-10, BIL-04..BIL-12).
 import { useEffect, useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Upload, CheckCircle2, AlertTriangle, AlertCircle, Loader2, RefreshCcw, ExternalLink, FileText, Download, Eye, Link2, Unlink,
   ArrowRightLeft, ShieldCheck, CreditCard, Power, CalendarClock, Info, Gift, Layers, TrendingUp, Clock, BadgePercent,
-  KeyRound, Handshake, LifeBuoy, ArrowUpCircle, ArrowDownCircle, X, Printer, Receipt, Landmark,
+  KeyRound, Handshake, LifeBuoy, Trash2, ArrowUpCircle, ArrowDownCircle, X, Printer, Receipt, Landmark,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useLang, errText } from '../../i18n/LanguageContext';
 import { useDbVersion } from '../../hooks/useDb';
-import { StageTracker, TaxDoc, downloadDocPdf, Modal, E_STATUS_BADGE } from '../../components/Brd';
-import { stageOf, nextStep, requiredDocs, uploadDocument, confirmAuthorisation, requestService, consultingBalance, requestConsulting, pendingPolicies, acceptPolicies, STAGE_BADGE } from '../../services/lifecycle';
+import { StageTracker, DocView, downloadDocPdf, Modal, E_STATUS_BADGE } from '../../components/Brd';
+import { stageOf, isActive, relink, nextStep, requiredDocs, uploadDocument, confirmAuthorisation, requestService, consultingBalance, requestConsulting, pendingPolicies, acceptPolicies, STAGE_BADGE } from '../../services/lifecycle';
 import { usageSummary } from '../../services/usage';
 import { syncUsage } from '../../services/integration';
 import { docsOf } from '../../services/modelDocs';
-import { setAutoRenew, saveCard, tokenizeCard, payOpenInvoice, getOrders, upgradeCart } from '../../services/billing';
+import { setAutoRenew, saveCard, payOpenInvoice, getOrders, upgradeCart, arrearsOf } from '../../services/billing';
 import { scheduleDowngrade, cancelPendingChange, updateUser, upgradeQuote } from '../../services/api';
 import { getPlatform, currentPolicy } from '../../services/platform';
 import { getPartner, setPartnerConsent } from '../../services/partners';
+import { getTasks, createTask } from '../../services/tasks';
 import { packages, getPackage, formatMoney } from '../../data/packages';
 import { planAction } from '../../data/planActions';
 import { fmtDate, fmtDateTime, msg, timeAgo } from '../../utils/format';
+import { LIVE, openFile } from '../../services/http';
+import * as live from '../../services/live';
+import GatewayDemo from '../../components/GatewayDemo';
 import RefundSection, { LockedNotice } from './Refund';
 import { BankDetails } from '../Cart';
+import { dayOf } from '../../utils/day';
 
-const lineText = (t, l) => (typeof l.desc === 'string' ? t(l.desc) : t(l.desc.key, { ...(l.desc.vars || {}), name: t(l.desc.vars?.name), period: t(l.desc.vars?.period), type: t(l.desc.vars?.type) }));
+const requestArchive = (u, by) => (LIVE ? live.askArchive() : createTask({ type: 'archive-request', ref: { kind: 'company', id: `${u.id}:archive`, name: u.company?.name || u.fullName }, note: by || '' }));
 
 /* ================= Billing portal single sign-on (CUS-06, REG-08) ================= */
 export function PortalButton({ user, block = false }) {
@@ -32,10 +37,16 @@ export function PortalButton({ user, block = false }) {
   const { can } = useAuth();
   const [opening, setOpening] = useState(false);
   const stage = stageOf(user);
-  const ok = stage === 'Active' && can('portal');
-  const reason = !can('portal') ? 'Your role cannot open the billing portal.' : stage === 'Suspended' ? 'Your account is suspended. Pay the open invoice to resume.' : stage === 'Disconnected' ? 'Your account is disconnected.' : 'Available once your account is active ({stage}).';
-  const open = () => {
-    setOpening(true);
+  const ok = isActive(user) && can('portal');
+  const reason = !can('portal') ? 'Your role cannot open the billing portal.' : stage === 'Suspended' ? 'Your account is suspended. Pay the open invoice to resume.' : stage === 'Disconnected' ? 'Your account is disconnected.' : stage === 'Cancelled' ? 'Your subscription has ended.' : 'Available once your account is active ({stage}).';
+  const [err, setErr] = useState(null);
+  const open = async () => {
+    setOpening(true); setErr(null);
+    if (LIVE) {
+      const w = window.open('', '_blank'); // opened by the click itself, or the browser blocks it
+      try { const r = await live.portal(); if (r.allowed && r.url) { if (w) { w.opener = null; w.location = r.url; } else window.location.assign(r.url); } else { w?.close(); setErr(r.reason || 'The billing portal is not available yet.'); } } catch (e) { w?.close(); setErr(e); } finally { setOpening(false); }
+      return;
+    }
     setTimeout(() => { setOpening(false); window.open(`${getPlatform().sso.portalUrl}/sso?token=demo-${user.id.slice(0, 8)}`, '_blank', 'noopener'); }, 900);
   };
   return (
@@ -44,6 +55,7 @@ export function PortalButton({ user, block = false }) {
         {opening ? <><Loader2 size={16} className="spin" /> {t('Signing you in…')}</> : <><ExternalLink size={16} /> {t('Open billing portal')}</>}
       </button>
       {!ok && <small className="muted">{t(reason, { stage: t(stage) })}</small>}
+      {err && <small className="text-danger">{errText(t, err)}</small>}
     </div>
   );
 }
@@ -84,6 +96,7 @@ export function PortalOverview({ user, setTab }) {
   const u = usageSummary(user.subscription);
   const docs = docsOf(user.id).slice(0, 4);
   const go = (a) => (a === 'packages' ? null : a === 'portal' ? null : setTab(a));
+  if (stage === 'Awaiting payment') return <AwaitingPayment user={user} ns={ns} />;
   return (
     <>
       <div className="card mb-2">
@@ -98,6 +111,7 @@ export function PortalOverview({ user, setTab }) {
           {['journey', 'plan'].includes(ns.action) && <button className="btn btn-white" onClick={() => go(ns.action)}>{t(ns.action === 'plan' ? 'Pay now' : 'Continue')}</button>}
         </div>
       )}
+      {['Disconnected', 'Cancelled'].includes(stage) && <ArchiveCard user={user} />}
       <div className="dash-grid">
         <div className="card">
           <div className="flex between items-center mb-2"><h3 className="mb-0">{t('Usage this month')}</h3><button className="link-btn" onClick={() => setTab('usage')}>{t('Details')} →</button></div>
@@ -129,6 +143,67 @@ export function PortalOverview({ user, setTab }) {
   );
 }
 
+/** Not paid yet: the customer stays on this page until the payment arrives (CUS-07). */
+function AwaitingPayment({ user, ns }) {
+  const { t, locale } = useLang();
+  const { can } = useAuth();
+  const orders = getOrders().filter((o) => o.userId === user.id && o.status === 'Awaiting payment confirmation');
+  return (
+    <>
+      <div className="card mb-2"><StageTracker stage="Awaiting payment" /></div>
+      {orders.map((o) => <PendingOrder key={o.id} o={o} />)}
+      {!orders.length && (
+        <div className="next-step mb-2">
+          <div><h3>{t('Awaiting payment')}</h3><p>{msg(t, ns, locale)}</p></div>
+          {can('billing') && <Link to="/packages" className="btn btn-white">{t('Choose package')}</Link>}
+        </div>
+      )}
+      <p className="muted">{t('Documents, linking and the billing portal open after the payment. Need help? Open a support ticket.')}</p>
+    </>
+  );
+}
+
+/** After disconnecting: the archive stays open for the configured days, then on request (BR-20). */
+function ArchiveCard({ user }) {
+  const { t, locale } = useLang();
+  const { can, me } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  const [err, setErr] = useState(null);
+  const until = user.archiveUntil;
+  const status = LIVE ? live.archive() : null;
+  const open = LIVE ? !!status?.available : until && new Date(until) > new Date();
+  const asked = done || status?.requested || getTasks().some((x) => x.type === 'archive-request' && x.ref?.id === `${user.id}:archive` && x.status !== 'Done');
+  const download = async () => {
+    setBusy(true); setErr(null);
+    try {
+      if (LIVE) { await live.downloadArchive(); return; }
+      const XLSX = await import('xlsx');
+      const wb = XLSX.utils.book_new();
+      const add = (name, rows) => XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows.length ? rows : [{ [t('No data')]: '' }]), name);
+      const c = user.company || {};
+      add('Company', ['legalName', 'name', 'tradeLicense', 'licenceIssuer', 'licenceExpiry', 'tin', 'trn', 'emirate', 'street', 'emaraTaxEmail'].map((k) => ({ Field: k, Value: c[k] || '' })));
+      add('Model invoices', docsOf(user.id).map((d) => ({ Number: d.id, Type: d.type, Date: d.date.slice(0, 10), 'Excl. VAT': d.subtotal, VAT: d.vat, Total: d.total, Status: d.status })));
+      add('Documents sent', Object.entries(user.usageHistory || {}).sort().map(([d, n]) => ({ Date: d, Documents: n })));
+      add('Account history', (user.stageHistory || []).map((h) => ({ Date: h.at, From: h.from || '', To: h.to, By: h.by, Note: h.note || '' })));
+      XLSX.writeFile(wb, `archive-${(c.name || 'company').replace(/[^\p{L}\p{N}]+/gu, '-')}.xlsx`);
+    } catch (e) { setErr(e); } finally { setBusy(false); }
+  };
+  const ask = async () => { setErr(null); try { await requestArchive(user, me?.name); setDone(true); } catch (e) { setErr(e); } };
+  return (
+    <div className="card mb-2">
+      <h3>{t('Your archive')}</h3>
+      <p>{open ? t('Available until {date}. After that you can still ask for it here.', { date: fmtDate(until, locale) }) : t('Ask for a copy of your records and our team will prepare it.')}</p>
+      <div className="flex gap-1 wrap">
+        {open && <button className="btn btn-primary btn-sm" disabled={busy} onClick={download}>{busy ? <Loader2 size={14} className="spin" /> : <Download size={14} />} {t(LIVE ? 'Download the archive (ZIP)' : 'Download account records (Excel)')}</button>}
+        {can(LIVE ? 'linking' : 'support') && !(LIVE && open) && <button className="btn btn-outline btn-sm" disabled={asked} onClick={ask}>{t(asked ? 'Archive requested' : 'Request the e-invoice archive')}</button>}
+      </div>
+      {err && <div className="alert error mt-1"><AlertCircle size={16} /> {errText(t, err)}</div>}
+      <p className="muted mt-1 mb-0" style={{ fontSize: 12.5 }}>{t('Your Model invoices always stay available in this account.')}</p>
+    </div>
+  );
+}
+
 /* ================= Journey: documents, linking, service requests ================= */
 export function Journey({ user }) {
   const { t, locale } = useLang();
@@ -137,7 +212,10 @@ export function Journey({ user }) {
   const stage = stageOf(user);
   const [busy, setBusy] = useState('');
   const docs = requiredDocs(user);
-  const upload = async (id, file) => { if (!file) return; setBusy(id); await uploadDocument(user.id, id, file.name); setBusy(''); };
+  const [exp, setExp] = useState({});
+  const [err, setErr] = useState(null);
+  const upload = async (id, file) => { if (!file) return; setBusy(id); setErr(null); try { await uploadDocument(user.id, id, file, { expiry: exp[id] || '' }); setExp({ ...exp, [id]: '' }); } catch (e) { setErr(e); } finally { setBusy(''); } };
+  const soon = (d) => { const e = d.id === 'licence' ? user.company?.licenceExpiry : d.expiry; return e && (new Date(e) - Date.now()) / 86400000 < (Number(getPlatform().durations.expiryNoticeDays) || 30) ? e : null; };
   return (
     <>
       <div className="card mb-2"><StageTracker stage={stage} /></div>
@@ -145,17 +223,20 @@ export function Journey({ user }) {
       <div className="dash-grid">
         <div className="card">
           <h3>{t('Documents')}</h3>
-          <p className="muted" style={{ fontSize: 14 }}>{t('Upload clear copies. If something is missing, our team completes it with you — applications are never rejected.')}</p>
+          <p className="muted" style={{ fontSize: 14 }}>{t('Upload clear copies. If a document is missing or not accepted, we tell you why and you upload it again.')} {t('PDF, JPG or PNG, up to 10 MB.')}</p>
+          {err && <div className="alert error mb-2"><AlertCircle size={16} /> {errText(t, err)}</div>}
           {docs.map((d) => {
             const up = (user.documents || []).find((x) => x.id === d.id);
             const st = up?.status || 'Not uploaded';
             return (
               <div className="doc-row" key={d.id}>
                 <FileText size={20} color="#64748b" />
-                <div className="grow"><b>{t(d.label)}</b>{!d.required && <span className="muted"> · {t('optional')}</span>}<small>{up ? `${up.fileName} · ${fmtDate(up.uploadedAt, locale)}` : t(d.note || 'Not uploaded yet')}</small>{st === 'Missing' && up?.note && <small className="text-danger">{up.note}</small>}</div>
-                <span className={`badge ${st === 'Accepted' ? 'green' : st === 'Missing' ? 'red' : st === 'Uploaded' ? 'blue' : 'gray'}`}>{t(st === 'Missing' ? 'Needed again' : st)}</span>
-                {can('company') && stage !== 'Awaiting payment' && st !== 'Accepted' && (
-                  <label className="btn btn-outline btn-sm">{busy === d.id ? <Loader2 size={14} className="spin" /> : <Upload size={14} />} {t(up ? 'Replace' : 'Upload')}<input type="file" hidden accept=".pdf,.jpg,.jpeg,.png" onChange={(e) => upload(d.id, e.target.files[0])} /></label>
+                <div className="grow"><b>{t(d.label)}</b>{!d.required && <span className="muted"> · {t('optional')}</span>}<small>{up ? `${up.fileName} · ${fmtDate(up.uploadedAt, locale)}` : t(d.note || 'Not uploaded yet')}</small>{up && soon(up) && <small className="text-danger">{t('Expires on {date}. Upload the renewed document.', { date: fmtDate(soon(up), locale) })}</small>}{['Missing', 'Rejected'].includes(st) && up?.note && <small className="text-danger">{up.note}</small>}</div>
+                <span className={`badge ${st === 'Accepted' ? 'green' : ['Missing', 'Rejected'].includes(st) ? 'red' : st === 'Uploaded' ? 'blue' : 'gray'}`}>{t(st === 'Missing' ? 'Needed again' : st === 'Uploaded' ? 'Under review' : st)}</span>
+                {LIVE && up?.docId && can('company') && <button className="icon-btn" title={t('View')} aria-label={t('View')} onClick={() => openFile(live.docPath(up.docId)).catch(setErr)}><Eye size={16} /></button>}
+                {can('company') && stage !== 'Awaiting payment' && (st !== 'Accepted' || soon(up)) && (
+                  <span className="flex items-center gap-1">{d.id !== 'moa' && d.id !== 'vat' && <input className="input input-sm" type="date" dir="ltr" style={{ maxWidth: 150 }} title={t('Expiry date of the document')} aria-label={t('Expiry date of the document')} min={dayOf()} value={exp[d.id] || ''} onChange={(e) => setExp({ ...exp, [d.id]: e.target.value })} />}
+                  <label className="btn btn-outline btn-sm">{busy === d.id ? <Loader2 size={14} className="spin" /> : <Upload size={14} />} {t(up ? 'Replace' : 'Upload')}<input type="file" hidden accept=".pdf,.jpg,.jpeg,.png" onChange={(e) => { upload(d.id, e.target.files[0]); e.target.value = ''; }} /></label></span>
                 )}
               </div>
             );
@@ -163,6 +244,7 @@ export function Journey({ user }) {
         </div>
         <LinkingCard user={user} />
       </div>
+      <RelinkCard user={user} />
       <ServiceRequests user={user} />
       <div className="card mt-2">
         <h3>{t('History')}</h3>
@@ -181,7 +263,8 @@ function LinkingCard({ user, compact }) {
   const [res, setRes] = useState(null);
   const l = user.linking || { status: 'Not started' };
   const stage = stageOf(user);
-  const confirm = async () => { setBusy(true); setRes(await confirmAuthorisation(user.id)); setBusy(false); };
+  const [err, setErr] = useState(null);
+  const confirm = async () => { setBusy(true); setErr(null); try { setRes(await confirmAuthorisation(user.id)); } catch (e) { setErr(e); } finally { setBusy(false); } };
   return (
     <div className="card">
       <div className="flex between items-center mb-2"><h3 className="mb-0">{t('EmaraTax linking')}</h3><span className={`badge ${l.status === 'Linked' ? 'green' : l.status === 'Failed' ? 'red' : l.status === 'Unlinked' ? 'gray' : 'orange'}`}>{t(l.status)}</span></div>
@@ -191,19 +274,53 @@ function LinkingCard({ user, compact }) {
         {!compact && <div><span>{t('Verified')}</span><b>{l.verifiedAt ? fmtDateTime(l.verifiedAt, locale) : '—'}</b></div>}
         {!compact && <div><span>{t('Registered in SMP')}</span><b>{t(l.smpRegistered ? 'Yes' : 'No')}</b></div>}
       </div>
-      {l.peppolId && <p className="muted mt-1 mb-0" style={{ fontSize: 12.5 }}>{t('Read only. Your Peppol ID comes from the technical partner and cannot be edited.')}</p>}
+      {l.peppolId && <p className="muted mt-1 mb-0" style={{ fontSize: 12.5 }}>{t('Read only. Your Peppol ID comes from the access point and cannot be edited.')}</p>}
       {!compact && stage === 'Awaiting linking' && (
         <>
-          <ol className="req-list mt-2" style={{ paddingInlineStart: 18 }}>
-            <li>{t('Sign in to EmaraTax with the taxable person account.')}</li>
-            <li>{t('Open E-invoicing → Service provider and choose Model Financial Consulting.')}</li>
-            <li>{t('Confirm the authorisation, then come back and press the button below.')}</li>
-          </ol>
+          <LinkingSteps url={l.url} />
           {l.status === 'Failed' && <div className="alert warn mt-1"><AlertTriangle size={16} /> {t(l.lastError || 'Retrieval failed.')} {t('Our team was notified and will contact you.')}</div>}
-          {can('linking') && <button className="btn btn-primary mt-2" disabled={busy || l.status === 'Retrieving'} onClick={confirm}>{busy ? <><Loader2 size={15} className="spin" /> {t('Retrieving your Peppol ID…')}</> : <><Link2 size={15} /> {t('I have authorised Model in EmaraTax')}</>}</button>}
+          {can('linking') && <button className="btn btn-primary mt-2" disabled={busy || l.status === 'Retrieving'} onClick={confirm}>{busy ? <><Loader2 size={15} className="spin" /> {t(LIVE ? 'Checking the link…' : 'Retrieving your Peppol ID…')}</> : <><Link2 size={15} /> {t('I have authorised Model in EmaraTax')}</>}</button>}
+          {err && <div className="alert error mt-1"><AlertCircle size={16} /> {errText(t, err)}</div>}
+          {LIVE && res && !res.ok && <div className="alert info mt-1"><Info size={16} /> {t(res.checked ? 'EmaraTax does not show the link yet. It can take a few minutes. The status changes here by itself.' : 'Thank you. Our team checks the link in EmaraTax. The status changes here when it is confirmed.')}</div>}
           {res?.ok && <div className="alert success mt-1"><CheckCircle2 size={16} /> {t('Peppol ID {id} retrieved. Our team will activate your account.', { id: res.peppolId })}</div>}
         </>
       )}
+    </div>
+  );
+}
+
+/** The steps in EmaraTax and the link to Model's linking page, when Model has set it (CUS-02, TPI-10). */
+function LinkingSteps({ url: own }) {
+  const { t } = useLang();
+  const url = own || getPlatform().provider?.receptionUrl;
+  return (
+    <>
+      <ol className="req-list mt-2" style={{ paddingInlineStart: 18 }}>
+        <li>{t('Sign in to EmaraTax with the taxable person account.')}</li>
+        <li>{t('Open E-invoicing → Service provider and choose Model Financial Consulting.')}</li>
+        <li>{t('EmaraTax opens the Model linking page. Check your company details there and confirm.')}</li>
+        <li>{t('Come back here and press the button below.')}</li>
+      </ol>
+      {url && <a className="btn btn-outline btn-sm mt-1" href={url} target="_blank" rel="noreferrer"><ExternalLink size={14} /> {t('Open the linking page')}</a>}
+    </>
+  );
+}
+
+/** The company is not linked to Model at the FTA: link again before the service is interrupted (REG-10). */
+function RelinkCard({ user }) {
+  const { t } = useLang();
+  const { can } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const [out, setOut] = useState(null);
+  const go = async () => { setBusy(true); setOut(null); try { const r = await relink(user.id); setOut(r.ok ? { ok: true } : LIVE ? { info: r.checked ? 'EmaraTax does not show the link yet. It can take a few minutes. The status changes here by itself.' : 'Thank you. Our team checks the link in EmaraTax. The status changes here when it is confirmed.' } : { err: r.error }); } catch (e) { setOut({ err: e }); } finally { setBusy(false); } };
+  if (stageOf(user) !== 'Disconnected') return out?.ok ? <div className="alert success mt-2"><CheckCircle2 size={16} /> {t('Your company is linked again.')}</div> : null;
+  return (
+    <div className="card mt-2">
+      <div className="alert error"><AlertTriangle size={18} /> {t('Your company is not linked to Model in EmaraTax. You cannot send or receive e-invoices through Model until you link again.')}</div>
+      <LinkingSteps url={user.linking?.url} />
+      {out?.info && <div className="alert info mt-1"><Info size={16} /> {t(out.info)}</div>}
+      {out?.err && <div className="alert warn mt-1">{typeof out.err === 'string' ? t(out.err) : errText(t, out.err)}</div>}
+      {can('linking') && <button className="btn btn-primary mt-2" disabled={busy} onClick={go}>{busy ? <Loader2 size={15} className="spin" /> : <Link2 size={15} />} {t('I have linked again')}</button>}
     </div>
   );
 }
@@ -215,13 +332,14 @@ function ServiceRequests({ user }) {
   const [provider, setProvider] = useState('');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
   const stage = stageOf(user);
-  if (!['Active', 'Awaiting linking', 'Suspended', 'Disconnected'].includes(stage)) return null;
-  const submit = async () => { setBusy(true); await requestService(user.id, { kind, newProvider: provider, note }); setBusy(false); setKind(null); setProvider(''); setNote(''); };
+  if (!['Active', 'Trial', 'Awaiting linking', 'Suspended', 'Disconnected'].includes(stage)) return null;
+  const submit = async () => { setBusy(true); setErr(null); try { await requestService(user.id, { kind, newProvider: provider, note }); setKind(null); setProvider(''); setNote(''); } catch (e) { setErr(e); } finally { setBusy(false); } };
   return (
     <div className="card mt-2">
       <h3>{t('Re-verify, unlink or move provider')}</h3>
-      <p className="muted" style={{ fontSize: 14 }}>{t('Requests are carried out immediately and are never held back for unpaid amounts. Your archive stays available for {n} days, then on request.', { n: getPlatform().durations.archiveDays })}</p>
+      <p className="muted" style={{ fontSize: 14 }}>{t('Unlinking and moving need a short approval on our side and are never held back for unpaid amounts. Your archive stays available for {n} days, then on request.', { n: getPlatform().durations.archiveDays })}</p>
       {can('linking') && stage !== 'Disconnected' && (
         <div className="flex gap-1 wrap">
           <button className="btn btn-outline btn-sm" onClick={() => setKind('Re-verify')}><RefreshCcw size={14} /> {t('Re-verify')}</button>
@@ -232,8 +350,10 @@ function ServiceRequests({ user }) {
       {kind && (
         <div className="card-soft mt-2">
           <b>{t(kind)}</b>
+          {kind !== 'Re-verify' && <div className="alert warn mt-1"><AlertTriangle size={16} /> {t('After this, you cannot send or receive e-invoices through Model, and auto-renewal stops. Make sure your new provider is ready first.')}</div>}
           {kind === 'Move provider' && <div className="field mt-1"><label>{t('New provider')}</label><input className="input" value={provider} onChange={(e) => setProvider(e.target.value)} /></div>}
           <div className="field mt-1"><label>{t('Note (optional)')}</label><input className="input" value={note} onChange={(e) => setNote(e.target.value)} /></div>
+          {err && <div className="alert error mt-1"><AlertCircle size={16} /> {errText(t, err)}</div>}
           <div className="flex gap-1 mt-1"><button className="btn btn-primary btn-sm" disabled={busy} onClick={submit}>{t('Send request')}</button><button className="btn btn-outline btn-sm" onClick={() => setKind(null)}>{t('Cancel')}</button></div>
         </div>
       )}
@@ -289,7 +409,7 @@ export function Usage({ user }) {
     <>
       <div className="card mb-2">
         <div className="flex between items-center wrap gap-1 mb-2">
-          <div><h3 className="mb-0">{t('Documents sent')}</h3><span className="muted" style={{ fontSize: 13 }}>{t('Last reading from the technical partner: {time}', { time: timeAgo(u.lastSync, t) })}</span></div>
+          <div><h3 className="mb-0">{t('Documents sent')}</h3><span className="muted" style={{ fontSize: 13 }}>{u.lastSync ? t('Last reading from the access point: {time}', { time: timeAgo(u.lastSync, t) }) : t('No reading from the access point yet.')}</span></div>
           <button className="btn btn-outline btn-sm" onClick={refresh} disabled={busy}>{busy ? <Loader2 size={14} className="spin" /> : <RefreshCcw size={14} />} {t('Refresh now')}</button>
         </div>
         {got && <div className="alert success mb-2"><CheckCircle2 size={16} /> {t('{n} new document(s) since the last reading.', { n: got.newDocs })}</div>}
@@ -307,6 +427,39 @@ export function Usage({ user }) {
           <li><CheckCircle2 size={16} /> {t('Sending never stops. Extra documents are added to your next monthly invoice.')}</li>
         </ul>
         <p className="muted mb-0" style={{ fontSize: 13 }}>{t('Total sent since activation: {n}', { n: u.sentTotal.toLocaleString() })}</p>
+      </div>
+    </>
+  );
+}
+
+/* ================= Amounts due (BIL-05) ================= */
+export function Arrears({ user, onSaved }) {
+  const { t, locale } = useLang();
+  const { can } = useAuth();
+  useDbVersion();
+  const [busy, setBusy] = useState('');
+  const [err, setErr] = useState('');
+  const a = arrearsOf(user);
+  const pay = async (id) => { setBusy(id); setErr(''); try { onSaved(await payOpenInvoice(user.id, id)); } catch (e) { setErr(e); } finally { setBusy(''); } };
+  return (
+    <>
+      <div className="card mb-2">
+        <h3>{t('Amounts due')}</h3>
+        <div className="kv-grid">
+          <div><span>{t('Unpaid invoices')}</span><b dir="ltr">{formatMoney(a.unpaidTotal)}</b></div>
+          <div><span>{t('Extra documents, not invoiced yet (excl. VAT)')}</span><b dir="ltr">{formatMoney(a.overage.amount)}</b></div>
+        </div>
+      </div>
+      {err && <div className="alert error mb-2"><AlertCircle size={16} /> {errText(t, err)} <span>{t('You can change the card in Plan & billing.')}</span></div>}
+      <div className="card mb-2">
+        <h3>{t('Unpaid invoices')}</h3>
+        <div className="table-wrap"><table><thead><tr><th>{t('Invoice')}</th><th>{t('Date')}</th><th>{t('Days open')}</th><th>{t('Amount')}</th><th /></tr></thead>
+          <tbody>{a.unpaid.map((d) => <tr key={d.id}><td dir="ltr"><b>{d.id}</b></td><td>{fmtDate(d.date, locale)}</td><td>{d.days}</td><td dir="ltr"><b>{formatMoney(d.due)}</b></td><td>{can('card') && <button className="btn btn-primary btn-sm" disabled={busy === d.id} onClick={() => pay(d.id)}>{busy === d.id ? <Loader2 size={14} className="spin" /> : <CreditCard size={14} />} {t('Pay now')}</button>}</td></tr>)}
+            {!a.unpaid.length && <tr><td colSpan="5" className="muted center" style={{ padding: 20 }}>{t('Nothing to pay.')}</td></tr>}</tbody></table></div>
+      </div>
+      <div className="card">
+        <h3>{t('Extra documents this month')}</h3>
+        {a.overage.count ? <p className="mb-0">{t('{n} documents × {price} = {amount}. They go on your next invoice, after {date}. Sending does not stop.', { n: a.overage.count, price: formatMoney(a.overage.price), amount: formatMoney(a.overage.amount), date: fmtDate(a.billedOn, locale) })}</p> : <p className="muted mb-0">{t('No extra documents this month.')}</p>}
       </div>
     </>
   );
@@ -344,8 +497,8 @@ export function ModelInvoices({ user }) {
       </div>
       <p className="muted mt-2 mb-0" style={{ fontSize: 12.5 }}>{t('Issued documents cannot be changed. Corrections are made with a credit note that refers to the original invoice.')}</p>
       {open && (
-        <Modal title={open.id} icon={Receipt} onClose={() => setOpen(null)} wide footer={<><button className="btn btn-outline" onClick={() => window.print()}><Printer size={15} /> {t('Print')}</button><button className="btn btn-primary" onClick={pdf} disabled={busy}>{busy ? <Loader2 size={15} className="spin" /> : <Download size={15} />} {t('Download PDF')}</button></>}>
-          <TaxDoc doc={open} />
+        <Modal title={open.id} icon={Receipt} onClose={() => setOpen(null)} wide footer={<>{!LIVE && <button className="btn btn-outline" onClick={() => window.print()}><Printer size={15} /> {t('Print')}</button>}<button className="btn btn-primary" onClick={pdf} disabled={busy}>{busy ? <Loader2 size={15} className="spin" /> : <Download size={15} />} {t('Download PDF')}</button></>}>
+          <DocView doc={open} />
           <p className="muted mt-1 mb-0" style={{ fontSize: 12.5 }}>{t('E-invoice: {status}', { status: t(open.einvoice?.status || '—') })}{open.einvoice?.status === 'Awaiting linking' ? ` · ${t('Sent automatically once your account is linked.')}` : ''}</p>
         </Modal>
       )}
@@ -363,8 +516,27 @@ export function PlanBilling({ user, onSaved, initialDowngrade }) {
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState('');
   const [confirm, setConfirm] = useState(initialDowngrade || null);
-  const [cardForm, setCardForm] = useState(null);
+  const [cardForm, setCardForm] = useState(false);
   const [payDoc, setPayDoc] = useState(null);
+  const [notice, setNotice] = useState('');
+  const [params, setParams] = useSearchParams();
+  // Back from the payment page of the gateway (an open invoice or a new card).
+  const back = LIVE ? params.get('paid') || params.get('card') : null;
+  useEffect(() => {
+    if (!back) return undefined;
+    let on = true; const isCard = !!params.get('card');
+    const ask = async (n) => {
+      try {
+        const p = await live.confirmPayment(back);
+        if (!on) return;
+        if (p.status === 'Pending' && n < 8) { setTimeout(() => on && ask(n + 1), 2500); return; }
+        if (p.status === 'Paid') setNotice(isCard ? 'Your card was changed.' : 'Payment received. Thank you.'); else setError(p.error || 'The payment was not completed. Nothing was charged.');
+      } catch (e) { if (on) setError(e); }
+      if (on) setParams({ tab: 'plan' }, { replace: true });
+    };
+    ask(0);
+    return () => { on = false; };
+  }, [back]); // eslint-disable-line react-hooks/exhaustive-deps
   const orders = getOrders().filter((o) => o.userId === user.id && o.status === 'Awaiting payment confirmation');
 
   if (!s) {
@@ -380,8 +552,9 @@ export function PlanBilling({ user, onSaved, initialDowngrade }) {
   const unpaid = docsOf(user.id).filter((d) => d.type === 'Invoice' && d.status === 'Unpaid');
   const doUpgrade = (pkg) => { setCart(upgradeCart(user, pkg.id)); navigate('/cart'); };
   const doDowngrade = async (pkg) => { setBusy(pkg.id); setError(''); try { onSaved(await scheduleDowngrade(user.id, pkg.id)); setConfirm(null); } catch (e) { setError(e); } finally { setBusy(null); } };
-  const undo = async () => { setBusy('undo'); onSaved(await cancelPendingChange(user.id)); setBusy(null); };
-  const saveNewCard = () => { try { const c = tokenizeCard(cardForm); saveCard(user.id, c); setCardForm(null); setError(''); } catch (e) { setError(e); } };
+  const undo = async () => { setBusy('undo'); setError(''); try { onSaved(await cancelPendingChange(user.id)); } catch (e) { setError(e); } finally { setBusy(null); } };
+  const changeCard = async () => { if (!LIVE) { setCardForm(true); return; } setBusy('card'); setError(''); try { await live.changeCard(); } catch (e) { setError(e); } finally { setBusy(null); } };
+  const toggleRenew = async () => { setBusy('renew'); setError(''); try { await setAutoRenew(user.id, !s.autoRenew); } catch (e) { setError(e); } finally { setBusy(null); } };
   const pay = async (doc) => { setBusy(doc.id); setError(''); try { onSaved(await payOpenInvoice(user.id, doc.id)); setPayDoc(null); } catch (e) { setError(e); setPayDoc(doc); } finally { setBusy(null); } };
   const canChange = !s.locked && s.ledger && ['Active', 'Past due'].includes(s.status);
 
@@ -395,7 +568,9 @@ export function PlanBilling({ user, onSaved, initialDowngrade }) {
           {can('card') && <button className="btn btn-danger btn-sm" disabled={busy === d.id} onClick={() => pay(d)}>{busy === d.id ? <Loader2 size={14} className="spin" /> : <CreditCard size={14} />} {t('Pay now')}</button>}
         </div>
       ))}
-      {payDoc && <div className="card mb-2"><b>{t('Pay with another card')}</b><CardForm onCancel={() => setPayDoc(null)} onSave={async (c) => { try { const tok = tokenizeCard(c); setBusy(payDoc.id); onSaved(await payOpenInvoice(user.id, payDoc.id, tok)); setPayDoc(null); setError(''); } catch (e) { setError(e); } finally { setBusy(null); } }} /></div>}
+      {payDoc && LIVE && <div className="card mb-2 flex between items-center wrap gap-1"><span>{t('The saved card did not work. Pay on the secure page with another card.')}</span><button className="btn btn-primary btn-sm" disabled={busy === payDoc.id} onClick={async () => { setBusy(payDoc.id); setError(''); try { await payOpenInvoice(user.id, payDoc.id, 'new'); } catch (e) { setError(e); } finally { setBusy(null); } }}><CreditCard size={14} /> {t('Pay with another card')}</button></div>}
+      {payDoc && !LIVE && <GatewayDemo amount={payDoc.total} onClose={() => setPayDoc(null)} onDone={async (c) => { try { if (c.failNext) throw Object.assign(new Error(''), { key: 'Your card was declined by the bank. Try another card.' }); onSaved(await payOpenInvoice(user.id, payDoc.id, c)); setError(''); } catch (e) { setError(e); } setPayDoc(null); }} />}
+      {notice && <div className="alert success mb-2"><CheckCircle2 size={18} /> {t(notice)}</div>}
 
       <div className="plan-hero card">
         <div>
@@ -425,10 +600,10 @@ export function PlanBilling({ user, onSaved, initialDowngrade }) {
           {user.card ? (
             <div className="flex items-center gap-1 mb-2"><CreditCard size={20} /> <b>{user.card.brand} •••• {user.card.last4}</b> <span className="muted">· {t('expires {exp}', { exp: user.card.exp })}</span></div>
           ) : <p className="muted">{t('No saved card.')}</p>}
-          {can('card') && (cardForm ? <CardForm value={cardForm} onChange={setCardForm} onSave={saveNewCard} onCancel={() => setCardForm(null)} /> : <button className="btn btn-outline btn-sm" onClick={() => setCardForm({ number: '', exp: '', name: '' })}><CreditCard size={14} /> {t(user.card ? 'Replace card' : 'Add card')}</button>)}
+          {can('card') && <button className="btn btn-outline btn-sm" disabled={busy === 'card'} onClick={changeCard}><CreditCard size={14} /> {t(user.card ? 'Replace card' : 'Add card')}</button>}
           <div className="flex between items-center mt-2" style={{ borderTop: '1px solid var(--line)', paddingTop: 12 }}>
             <div><b>{t('Automatic renewal')}</b><p className="muted mb-0" style={{ fontSize: 13 }}>{t(s.autoRenew ? 'Renews with your saved card. Turn off to cancel at the end of the period.' : 'Off: your subscription ends at the end of the period.')}</p></div>
-            {can('card') && !s.locked && <button className={`btn btn-sm ${s.autoRenew ? 'btn-outline' : 'btn-primary'}`} onClick={() => setAutoRenew(user.id, !s.autoRenew)}><Power size={14} /> {t(s.autoRenew ? 'Turn off' : 'Turn on')}</button>}
+            {can('card') && !s.locked && <button className={`btn btn-sm ${s.autoRenew ? 'btn-outline' : 'btn-primary'}`} disabled={busy === 'renew'} onClick={toggleRenew}><Power size={14} /> {t(s.autoRenew ? 'Turn off' : 'Turn on')}</button>}
           </div>
           <p className="muted mt-1 mb-0" style={{ fontSize: 12 }}>{t('Card details are held by the payment gateway. The platform only keeps a token.')}</p>
         </div>
@@ -456,7 +631,7 @@ export function PlanBilling({ user, onSaved, initialDowngrade }) {
                   {act === 'downgrade' && <span className="badge gray"><ArrowDownCircle size={12} /> {t('Downgrade')}</span>}
                 </div>
                 <div className="plan-opt-price">{formatMoney(pkg.price)}<span>{t('/mo')}</span></div>
-                <ul><li><b>{Number(pkg.transactions).toLocaleString()}</b> {t('documents / month')}</li><li><b>{pkg.users}</b> {t('users')}</li><li>{formatMoney(pkg.overagePrice)} {t('per extra document')}</li></ul>
+                <ul><li><b>{Number(pkg.transactions).toLocaleString()}</b> {t('documents / month')}</li><li><b>{pkg.users}</b> {t(Number(pkg.users) === 1 ? 'user' : 'users')}</li><li>{formatMoney(pkg.overagePrice)} {t('per extra document')}</li></ul>
                 {act === 'upgrade' && <><div className="plan-opt-note">{t('Pay {amount} now, prorated for {days} days. The new monthly documents are added at once.', { amount: formatMoney(q.amount), days: q.remainingDays })}</div><button className="btn btn-primary btn-block" onClick={() => doUpgrade(pkg)}>{t('Upgrade to {name}', { name: t(pkg.name) })}</button></>}
                 {act === 'current' && <div className="plan-opt-note">{t('You\'re on this plan.')}</div>}
                 {act === 'downgrade' && (isPending ? <div className="plan-opt-note">{t('Scheduled for {date}.', { date: fmtDate(s.pendingChange.effectiveDate, locale) })}</div>
@@ -483,6 +658,7 @@ export function PlanBilling({ user, onSaved, initialDowngrade }) {
         </div>
       </div>
       {can('refund') && <RefundSection />}
+      {cardForm && <GatewayDemo onClose={() => setCardForm(false)} onDone={async (c) => { saveCard(user.id, { ...c, failNext: false }); setCardForm(false); }} />}
     </>
   );
 }
@@ -493,20 +669,7 @@ function PendingOrder({ o }) {
     <div className="card mb-2">
       <div className="flex between items-center mb-1"><h3 className="mb-0"><Landmark size={18} /> {t('Order {id} · waiting for bank transfer', { id: o.id })}</h3><span className="badge orange">{t('Awaiting payment confirmation')}</span></div>
       <p className="muted">{t('Placed {date}. Your application is submitted once our manager confirms the transfer.', { date: fmtDate(o.createdAt, locale) })}</p>
-      <BankDetails total={o.quote.total} reference={o.id} />
-    </div>
-  );
-}
-
-function CardForm({ value, onChange, onSave, onCancel }) {
-  const { t } = useLang();
-  const [own, setOwn] = useState({ number: '', exp: '', name: '' });
-  const v = value || own; const set = onChange || setOwn;
-  return (
-    <div className="form-grid mt-1" style={{ gridTemplateColumns: '2fr 1fr' }}>
-      <div className="field"><label>{t('Card number')}</label><input className="input" dir="ltr" value={v.number} onChange={(e) => set({ ...v, number: e.target.value })} placeholder="4242 4242 4242 4242" /></div>
-      <div className="field"><label>{t('Expiry')}</label><input className="input" dir="ltr" value={v.exp} onChange={(e) => set({ ...v, exp: e.target.value })} placeholder="MM/YY" /></div>
-      <div className="flex gap-1 full"><button className="btn btn-primary btn-sm" onClick={() => onSave(v)}>{t('Save card')}</button><button className="btn btn-outline btn-sm" onClick={onCancel}>{t('Cancel')}</button></div>
+      <BankDetails total={o.quote.total} reference={o.id} bank={o.bank} />
     </div>
   );
 }
@@ -563,12 +726,14 @@ export function Security({ user }) {
   useDbVersion();
   const p = getPlatform();
   const mine = member ? (user.teamUsers || []).find((m) => m.id === member.id) : user;
-  const on = !!mine?.twoFA;
-  const toggle = () => {
+  const on = !!(LIVE ? user.twoFA : mine?.twoFA);
+  const [err, setErr] = useState(null);
+  const toggle = async () => {
+    if (LIVE) { setErr(null); try { await live.twoFactor(!on); } catch (e) { setErr(e); } return; }
     if (member) updateUser(user.id, (u) => ({ teamUsers: (u.teamUsers || []).map((m) => (m.id === member.id ? { ...m, twoFA: !on } : m)) }));
     else updateUser(user.id, { twoFA: !on });
   };
-  const partner = user.partner ? getPartner(user.partner.partnerId) : null;
+  const partner = p.features.partnerProgram && user.partner ? getPartner(user.partner.partnerId) : null;
   const myAcc = (user.acceptances || []).filter((a) => a.actorId === me?.id);
   return (
     <div className="dash-grid">
@@ -577,6 +742,8 @@ export function Security({ user }) {
         <p className="muted">{t('Ask for a code sent to your email at every sign-in.')}</p>
         {p.features.customer2fa ? <button className={`btn btn-sm ${on ? 'btn-outline' : 'btn-primary'}`} onClick={toggle}>{t(on ? 'Turn off' : 'Turn on')}</button> : <p className="muted">{t('Not available.')}</p>}
         <span className={`badge ${on ? 'green' : 'gray'}`} style={{ marginInlineStart: 8 }}>{t(on ? 'On' : 'Off')}</span>
+        {err && <div className="alert error mt-1">{errText(t, err)}</div>}
+        {LIVE && <p className="mt-2 mb-0"><Link to="/change-password">{t('Change my password')} →</Link></p>}
       </div>
       <div className="card">
         <h3><FileText size={18} /> {t('Terms you accepted')}</h3>
@@ -586,6 +753,7 @@ export function Security({ user }) {
         </ul>
         <div className="flex gap-1 wrap"><Link to="/terms" target="_blank" className="link-btn">{t('Terms and Conditions')}</Link><Link to="/disclaimer" target="_blank" className="link-btn">{t('Disclaimer')}</Link><Link to="/privacy" target="_blank" className="link-btn">{t('Privacy Policy')}</Link></div>
       </div>
+      {LIVE && <PersonalData user={user} />}
       {partner && (
         <div className="card">
           <h3><Handshake size={18} /> {t('Your partner')}</h3>
@@ -594,6 +762,55 @@ export function Security({ user }) {
           <p className="muted mb-0" style={{ fontSize: 12.5 }}>{t('Without this, your partner only sees your account stage and linking status.')}</p>
         </div>
       )}
+    </div>
+  );
+}
+
+/** NFR-12: download the personal data we hold, or ask for it to be deleted. The rules are in Settings → Privacy. */
+function PersonalData({ user }) {
+  const { t } = useLang();
+  const { role } = useAuth();
+  useDbVersion();
+  const p = live.privacy();
+  const [ask, setAsk] = useState(false);
+  const [note, setNote] = useState('');
+  const [sure, setSure] = useState(false);
+  const [busy, setBusy] = useState(null);
+  const [err, setErr] = useState(null);
+  const [done, setDone] = useState(null);
+  if (!p) return null;
+  const manager = ['Manager', 'Owner'].includes(role);
+  const run = async (k, fn, ok) => { setBusy(k); setErr(null); setDone(null); try { await fn(); if (ok) setDone(ok); } catch (e) { setErr(e); } finally { setBusy(null); } };
+  const open = (user.serviceRequests || []).find((r) => r.kind === 'Delete personal data' && !['Done', 'Failed'].includes(r.status));
+  return (
+    <div className="card">
+      <h3><ShieldCheck size={18} /> {t('Your personal data')}</h3>
+      <p className="muted">{t(manager ? 'Download the names, emails and phones of your team, the terms they accepted and your support messages.' : 'Download your name, email and phone, the terms you accepted and your support messages.')}</p>
+      {p.exportEnabled
+        ? <button className="btn btn-outline btn-sm" disabled={busy === 'x'} onClick={() => run('x', () => live.exportPersonalData())}>{busy === 'x' ? <Loader2 size={14} className="spin" /> : <Download size={14} />} {t('Download my data (Excel)')}</button>
+        : <p className="muted">{t('The download is not available. Contact us.')}</p>}
+      {manager && p.deletionEnabled && (
+        <div className="mt-2">
+          <h4>{t('Delete personal data')}</h4>
+          <p className="muted" style={{ fontSize: 13 }}>{t('Names, emails, phones, bank and card details and your uploaded documents are deleted, and nobody can sign in any more. Tax invoices stay for {n} years, as the law requires.', { n: p.keepInvoiceYears })}</p>
+          {open || p.openRequest
+            ? <p className="badge orange">{t('Request {no} is being handled.', { no: open?.id || p.openRequest })}</p>
+            : !p.canAskNow ? <p className="muted" style={{ fontSize: 13 }}>{t(p.reason)}</p>
+            : !ask ? <button className="btn btn-outline btn-sm danger" onClick={() => setAsk(true)}><Trash2 size={14} /> {t('Ask to delete our personal data')}</button>
+            : (
+              <div className="card-soft">
+                <div className="field"><label htmlFor="pd-note">{t('Note (optional)')}</label><textarea id="pd-note" className="input" rows={2} value={note} onChange={(e) => setNote(e.target.value)} /></div>
+                <label className="checkbox mt-1"><input type="checkbox" checked={sure} onChange={(e) => setSure(e.target.checked)} /> {t('I understand that this cannot be undone.')}</label>
+                <div className="flex gap-1 mt-1">
+                  <button className="btn btn-danger btn-sm" disabled={!sure || busy === 'd'} onClick={() => run('d', async () => { await live.askDeletion(note); setAsk(false); }, 'Sent. Our team confirms by email before anything is deleted.')}>{busy === 'd' ? <Loader2 size={14} className="spin" /> : <Trash2 size={14} />} {t('Send request')}</button>
+                  <button className="btn btn-ghost btn-sm" onClick={() => setAsk(false)}>{t('Cancel')}</button>
+                </div>
+              </div>
+            )}
+        </div>
+      )}
+      {done && <div className="alert success mt-1">{t(done)}</div>}
+      {err && <div className="alert error mt-1">{errText(t, err)}</div>}
     </div>
   );
 }

@@ -1,38 +1,41 @@
 // Settings centre (SET-01): every value the BRD says "is set from the settings" lives here.
 // Changes to prices, terms, tax data and durations can be scheduled with an effective date (SET-02).
 // Demo: stored in localStorage. Backend: GET/PUT /api/admin/settings/{group}.
+import { LIVE } from './http';
+import * as live from './live';
 import { read, write } from './api';
 import { addAudit } from './audit';
 import { PACKAGES_KEY, applyPackageOverrides } from '../data/packages';
+import { dayOf } from '../utils/day';
 
 const KEY = 'mei_platform';
 const SCHED_KEY = 'mei_scheduled_changes';
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => dayOf();
 
-const POLICY_TEXT = (name) => ({
-  en: `${name}\n\nThis is the version 1.0 placeholder. Model Financial Consulting will provide the approved text, which the manager pastes here from Admin → Website content → Policies.\n\n1. Scope\nThese terms apply to the Model E-Invoice platform operated by Model Financial Consulting L.L.C (CN-2249768).\n\n2. Subscription\nThe subscription year starts on the activation date. Prices exclude VAT unless stated.\n\n3. Documents and data\nDocuments are kept for the statutory retention period for every customer, whatever the package.\n\n4. Changes\nA new version is shown to every user at their next sign-in and must be accepted to continue.`,
-  ar: `${name}\n\nهذا نص مؤقت للإصدار 1.0. تقدم موديل للاستشارات المالية النص المعتمد، ويضيفه المدير من لوحة الإدارة ← محتوى الموقع ← السياسات.\n\n1. النطاق\nتسري هذه الشروط على منصة موديل للفوترة الإلكترونية التي تديرها موديل للاستشارات المالية ذ.م.م.\n\n2. الاشتراك\nتبدأ سنة الاشتراك من تاريخ التفعيل. الأسعار لا تشمل ضريبة القيمة المضافة ما لم يُذكر خلاف ذلك.\n\n3. المستندات والبيانات\nتُحفظ المستندات المدة النظامية لكل العملاء أياً كانت الباقة.\n\n4. التعديلات\nيظهر أي إصدار جديد لكل مستخدم عند دخوله التالي ويجب قبوله للمتابعة.`,
+const POLICY_TEXT = (name, nameAr) => ({
+  en: `${name}\n\nThis is the version 1.0 placeholder. The approved text of Model Financial Consulting will replace it.\n\n1. Scope\nThese terms apply to the Model E-Invoice platform operated by Model Financial Consulting L.L.C (CN-2249768).\n\n2. Subscription\nThe subscription year starts on the activation date. Prices exclude VAT unless stated.\n\n3. Documents and data\nDocuments are kept for the statutory retention period for every customer, whatever the package.\n\n4. Changes\nA new version is shown to every user at their next sign-in and must be accepted to continue.`,
+  ar: `${nameAr}\n\nهذا نص مؤقت للإصدار 1.0. وسيحل محله النص المعتمد من موديل للاستشارات المالية.\n\n1. النطاق\nتسري هذه الشروط على منصة موديل للفوترة الإلكترونية التي تديرها موديل للاستشارات المالية ذ.م.م.\n\n2. الاشتراك\nتبدأ سنة الاشتراك من تاريخ التفعيل. الأسعار لا تشمل ضريبة القيمة المضافة ما لم يُذكر خلاف ذلك.\n\n3. المستندات والبيانات\nتُحفظ المستندات المدة النظامية لكل العملاء أياً كانت الباقة.\n\n4. التعديلات\nيظهر أي إصدار جديد لكل مستخدم عند دخوله التالي ويجب قبوله للمتابعة.`,
 });
 
-const policy = (title, titleAr) => ({ title, titleAr, versions: [{ version: '1.0', effectiveDate: '2026-11-15', ...POLICY_TEXT(title) }] });
+const policy = (title, titleAr) => ({ title, titleAr, versions: [{ version: '1.0', effectiveDate: '2026-11-15', ...POLICY_TEXT(title, titleAr) }] });
 
 export const DEFAULTS = {
   features: {
     customerInvoicing: false, // CUS-07: no invoice creation in phase 1 (customers invoice in the billing portal)
-    whatsappButton: true,
+    whatsappButton: false, // out of scope (BRD v2.1, 1.3)
     newsTicker: true,
-    ads: true,
+    ads: false, // out of scope (BRD v2.1, 1.3)
     video: true,
     cookieBanner: true,
-    partnerProgram: true,
+    partnerProgram: false, // partner programme is a later phase (another company) — hidden in phase 1
     customer2fa: true, // available to customers (mandatory for staff and partners)
   },
-  channels: { inApp: true, email: true, whatsapp: true }, // NTF-01: no SMS
+  channels: { inApp: true, email: true, whatsapp: false }, // NTF-02: in the platform and by email
   durations: {
     freeDocs: 100, graceDays: 7, refundDays: 14, refundPayoutBusinessDays: 7, referralDays: 90,
     commissionHoldDays: 14, archiveDays: 90, csFirstContactHours: 4, leadFirstContactDays: 1,
-    usageSyncMinutes: 60, renewalReminderDays: 7,
+    usageSyncMinutes: 60, renewalReminderDays: 7, trialDays: 14, expiryNoticeDays: 30,
   },
   workHours: { start: 9, end: 18, days: [1, 2, 3, 4, 5] }, // UAE: Monday–Friday
   registration: {
@@ -45,10 +48,10 @@ export const DEFAULTS = {
     volumes: [{ id: 'v1', label: 'Up to 100 a year', monthly: 8 }, { id: 'v2', label: 'Up to 50 a month', monthly: 50 }, { id: 'v3', label: '50–200 a month', monthly: 200 }, { id: 'v4', label: '200–500 a month', monthly: 500 }, { id: 'v5', label: 'More than 500 a month', monthly: 2000 }],
     requiredDocs: [
       { id: 'licence', label: 'Trade licence', required: true },
-      { id: 'eid', label: 'Emirates ID of the authorised person', required: true },
       { id: 'vat', label: 'VAT registration certificate', required: false, note: 'If registered for VAT' },
-      { id: 'auth', label: 'Authorisation letter', required: true },
+      { id: 'moa', label: 'Memorandum of association', required: true },
     ],
+    legalForms: ['Limited liability company (LLC)', 'Sole establishment', 'Civil company', 'Free zone company', 'Branch', 'Public joint stock company', 'Private joint stock company', 'Government entity', 'Other'],
   },
   consulting: [
     { id: 'cs-vat', name: 'VAT health check', hours: 2, price: 1200 },
@@ -68,8 +71,10 @@ export const DEFAULTS = {
     trn: '104123456700003', address: 'Al Wahda Commercial Tower, Office 1504, Abu Dhabi, UAE', addressAr: 'برج الوحدة التجاري، مكتب 1504، أبوظبي، الإمارات',
     peppolId: '0235:1041234567', invoicePrefix: 'INV', creditPrefix: 'CN', email: 'billing@modelfc.ae',
   },
-  bank: { bankName: 'Abu Dhabi Commercial Bank', accountName: 'Model Financial Consulting L.L.C', iban: 'AE070331234567890123456', swift: 'ADCBAEAA' },
+  bank: { bankName: '', accountName: '', iban: '', swift: '' }, // set by Model in Settings; no bank transfer without it,
   sso: { portalUrl: 'https://portal.modelfc.ae' },
+  // Service provider values (TPI-09). Model supplies them; keys never live here, they stay in the secrets vault.
+  provider: { aspId: '', accreditationNo: '', providerPeppolId: '', receptionUrl: '', ftaEmail: '', mofEmail: '' },
   kpiWeights: { tasksDone: 40, slaMet: 40, escalations: 20 },
   // "Are you obligated?" tool (WEB-08). Dates and penalties are editable: Model confirms them before launch.
   obligation: {
@@ -88,11 +93,12 @@ export const DEFAULTS = {
     ],
   },
   content: {
+    contact: {"email": "info@modelfc.ae", "phone": "", "website": "www.modelfc.ae", "addressEn": "Al Wahda Commercial Tower, 15th Floor, Office 1504, Abu Dhabi, UAE", "addressAr": "برج الوحدة التجاري، الطابق 15، مكتب 1504، أبوظبي، الإمارات العربية المتحدة", "hoursEn": "Monday – Friday, 9:00 AM – 6:00 PM (GST)", "hoursAr": "الاثنين – الجمعة، 9:00 صباحًا – 6:00 مساءً (بتوقيت الخليج)", "certificates": "ISO/IEC 27001:2022 · ISO 22301:2019 · Peppol Seat PAE001264"},
     pages: {
       home: { titleEn: 'UAE e-invoicing, compliant from day one.', titleAr: '', subtitleEn: 'Subscribe, link with EmaraTax and send compliant e-invoices through Model’s accredited platform.', subtitleAr: '', heroImage: '', seoTitleEn: 'Model E-Invoice | UAE e-invoicing platform', seoTitleAr: 'موديل للفوترة الإلكترونية | منصة الفوترة الإلكترونية في الإمارات', seoDescEn: 'Accredited UAE e-invoicing: Peppol PINT AE, FTA reporting, onboarding support.', seoDescAr: 'فوترة إلكترونية معتمدة في الإمارات: PINT AE وإبلاغ الهيئة ودعم التسجيل.' },
       howItWorks: { titleEn: 'How the service works', titleAr: '', subtitleEn: 'From subscription to your first e-invoice in a few clear steps.', subtitleAr: '', heroImage: '', seoTitleEn: 'How it works | Model E-Invoice', seoTitleAr: '', seoDescEn: '', seoDescAr: '' },
       packages: { titleEn: 'Packages & Pricing', titleAr: '', subtitleEn: '', subtitleAr: '', heroImage: '', seoTitleEn: 'Packages & pricing | Model E-Invoice', seoTitleAr: '', seoDescEn: '', seoDescAr: '' },
-      partner: { titleEn: 'Become a partner', titleAr: '', subtitleEn: 'Refer customers, sell or implement Model E-Invoice and earn a commission.', subtitleAr: '', heroImage: '', seoTitleEn: 'Partner programme | Model E-Invoice', seoTitleAr: '', seoDescEn: '', seoDescAr: '' },
+      partner: { titleEn: 'Become a partner', titleAr: '', subtitleEn: 'Work with Model on UAE e-invoicing. Send us your details and our team will contact you.', subtitleAr: '', heroImage: '', seoTitleEn: 'Become a partner | Model E-Invoice', seoTitleAr: '', seoDescEn: '', seoDescAr: '' },
       faq: { titleEn: 'Frequently asked questions', titleAr: '', subtitleEn: '', subtitleAr: '', heroImage: '', seoTitleEn: 'FAQ | Model E-Invoice', seoTitleAr: '', seoDescEn: '', seoDescAr: '' },
       news: { titleEn: 'News', titleAr: '', subtitleEn: 'Updates on UAE e-invoicing and our platform.', subtitleAr: '', heroImage: '', seoTitleEn: 'News | Model E-Invoice', seoTitleAr: '', seoDescEn: '', seoDescAr: '' },
       contact: { titleEn: 'Contact us', titleAr: '', subtitleEn: '', subtitleAr: '', heroImage: '', seoTitleEn: 'Contact | Model E-Invoice', seoTitleAr: '', seoDescEn: '', seoDescAr: '' },
@@ -127,8 +133,9 @@ export const DEFAULTS = {
     { id: 'tk2', textEn: 'Free webinar every Tuesday at 11:00', textAr: 'ندوة مجانية كل ثلاثاء الساعة 11:00', link: '/news', order: 2, start: '2026-11-01', end: '2026-12-31', visible: true },
   ],
   video: {
-    short: { titleEn: 'Customer journey in 60 seconds', titleAr: 'رحلة العميل في 60 ثانية', url: 'https://www.w3schools.com/html/mov_bbb.mp4', poster: '' },
-    full: { titleEn: 'Full walkthrough', titleAr: 'شرح كامل', url: 'https://www.w3schools.com/html/movie.mp4', poster: '' },
+    // One video per language (WEB-07). Sample files until Model sends the final ones.
+    en: { title: 'Customer journey in 60 seconds', url: '', poster: '' },
+    ar: { title: 'رحلة العميل في 60 ثانية', url: '', poster: '' },
   },
   ads: {
     globalStop: false,
@@ -149,13 +156,21 @@ export const DEFAULTS = {
   templates: {
     welcome: { name: 'Welcome', en: 'Welcome to Model E-Invoice, {name}. Upload your documents to start activation.', ar: 'مرحباً بك في موديل للفوترة الإلكترونية، {name}. ارفع مستنداتك لبدء التفعيل.' },
     missingDocs: { name: 'Missing documents', en: 'We need one more document to continue: {doc}. {note}', ar: 'نحتاج مستنداً إضافياً للمتابعة: {doc}. {note}' },
+    docAccepted: { name: 'Documents accepted', en: 'Your documents were accepted. The next step is linking through EmaraTax.', ar: 'تم قبول مستنداتك. الخطوة التالية هي الربط عبر إمارات تاكس.' },
+    docRejected: { name: 'Document rejected', en: 'We could not accept this document: {doc}. {note} Please upload a new copy.', ar: 'لم نتمكن من قبول هذا المستند: {doc}. {note} يرجى رفع نسخة جديدة.' },
+    linkSuccess: { name: 'Linking succeeded', en: 'Your company is linked. Your Peppol ID is {id}.', ar: 'تم ربط منشأتك. معرّف Peppol الخاص بك هو {id}.' },
+    linkFailed: { name: 'Linking failed', en: 'Linking through EmaraTax is not complete yet. Our team is checking and will contact you.', ar: 'لم يكتمل الربط عبر إمارات تاكس بعد. يتحقق فريقنا من الأمر وسيتواصل معك.' },
+    invoice: { name: 'Tax invoice', en: 'Your document {no} for {amount} is ready. Download the PDF from your account.', ar: 'مستندك {no} بمبلغ {amount} جاهز. يمكنك تنزيل ملف PDF من حسابك.' },
     activation: { name: 'Activation', en: 'Your account is active. Your subscription year starts today, {date}.', ar: 'تم تفعيل حسابك. تبدأ سنة اشتراكك اليوم، {date}.' },
     usage80: { name: 'Usage 80%', en: 'You have used 80% of this month’s documents.', ar: 'استخدمت 80% من مستندات هذا الشهر.' },
     usage100: { name: 'Usage 100%', en: 'You have used all of this month’s documents. Sending continues and extra documents are billed at {price} each.', ar: 'استخدمت كل مستندات هذا الشهر. يستمر الإرسال وتُحتسب المستندات الإضافية بسعر {price} للمستند.' },
-    renewal: { name: 'Renewal', en: 'Your subscription renews on {date}. Invoice {no} will be charged to your saved card.', ar: 'يتجدد اشتراكك في {date}. ستُحصّل الفاتورة {no} من بطاقتك المحفوظة.' },
+    renewal: { name: 'Renewal reminder', en: 'Your subscription renews on {date} and the amount is charged to your saved card.', ar: 'يتجدد اشتراكك في {date} ويُحصَّل المبلغ من بطاقتك المحفوظة.' },
+    renewed: { name: 'Renewed', en: 'Your subscription was renewed. Invoice {no} for {amount} was paid.', ar: 'تم تجديد اشتراكك. سُددت الفاتورة {no} بمبلغ {amount}.' },
+    graceReminder: { name: 'Grace period reminder', en: 'Your renewal payment is still open. {days} day(s) left before suspension.', ar: 'لا تزال دفعة التجديد غير مسددة. تبقى {days} يوم قبل الإيقاف.' },
     paymentFailed: { name: 'Payment failed', en: 'We could not charge your card. You have {days} days to pay; sending continues meanwhile.', ar: 'تعذر تحصيل المبلغ من بطاقتك. لديك {days} أيام للسداد، ويستمر الإرسال خلالها.' },
     suspension: { name: 'Suspension', en: 'Your account is suspended for non-payment. Pay now to resume immediately.', ar: 'تم إيقاف حسابك لعدم السداد. ادفع الآن للاستئناف فوراً.' },
     licenceExpiry: { name: 'Licence expiry', en: 'Your trade licence expires on {date}. Upload the renewed licence.', ar: 'تنتهي رخصتك التجارية في {date}. يرجى رفع الرخصة المجددة.' },
+    docExpiry: { name: 'Document expiry', en: '{doc} expires on {date}. Upload the renewed document.', ar: 'ينتهي {doc} في {date}. يرجى رفع المستند المجدد.' },
     cardExpiry: { name: 'Card expiry', en: 'Your saved card expires at the end of {month}. Update it to avoid a failed renewal.', ar: 'تنتهي بطاقتك المحفوظة في نهاية {month}. حدّثها لتجنب فشل التجديد.' },
     refund: { name: 'Refund', en: 'Refund {id} was approved. Credit note {cn} was issued and {amount} returns to your {method} within 7 working days.', ar: 'تمت الموافقة على الاسترداد {id}. صدر الإشعار الدائن {cn} وسيُعاد {amount} إلى {method} خلال 7 أيام عمل.' },
     commission: { name: 'Commission', en: 'Commission statement {id} for {period} is ready: {amount}.', ar: 'كشف العمولة {id} لفترة {period} جاهز: {amount}.' },
@@ -190,6 +205,7 @@ const setAt = (obj, path, value) => {
 
 /** Save one setting (dot path, e.g. "durations.graceDays") now. Logged with the value before and after. */
 export function setPlatform(path, value, { area = 'Settings', silent = false } = {}) {
+  if (LIVE) return live.setSetting(path, value);
   const stored = read(KEY, {});
   const before = getAt(merge(DEFAULTS, stored), path);
   write(KEY, setAt(stored, path, value));
@@ -204,6 +220,7 @@ export const getScheduled = () => read(SCHED_KEY, []);
 /** Schedule a change that starts on `effectiveDate` (today or later). Needs a second confirmation in the UI. */
 export function scheduleChange({ path, value, effectiveDate, label }) {
   if (!effectiveDate || effectiveDate < today()) throw Object.assign(new Error('The start date must be today or later.'), { key: 'The start date must be today or later.' });
+  if (LIVE) return live.setSetting(path, value, effectiveDate);
   const list = getScheduled();
   const item = { id: `SC-${Date.now().toString(36)}`, path, label: label || path, value, effectiveDate, status: 'Scheduled', createdAt: new Date().toISOString(), before: getAt(merge(DEFAULTS, read(KEY, {})), path) };
   write(SCHED_KEY, [item, ...list]);
@@ -213,6 +230,7 @@ export function scheduleChange({ path, value, effectiveDate, label }) {
 }
 
 export function cancelScheduled(id) {
+  if (LIVE) return live.cancelScheduled(id);
   const list = getScheduled();
   const item = list.find((x) => x.id === id);
   if (!item || item.status !== 'Scheduled') return;
@@ -223,6 +241,7 @@ export function cancelScheduled(id) {
 let applying = false;
 /** Applies every scheduled change whose date has come. A change never applies before its date. */
 export function applyDueChanges() {
+  if (LIVE) return;
   if (applying) return;
   applying = true;
   try {
@@ -246,6 +265,8 @@ export function applyDueChanges() {
 
 // ---------- Helpers used across the app ----------
 export const feature = (name) => !!getPlatform().features[name];
+/** Partner programme (PRT) is out of phase 1: everything partner-related is hidden while this is off. */
+export const partnersOn = () => feature('partnerProgram');
 export const durations = () => getPlatform().durations;
 
 /** Text in the UI language from an object with xxxEn / xxxAr fields (falls back to English → t()). */

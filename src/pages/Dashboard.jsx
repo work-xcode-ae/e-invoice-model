@@ -18,15 +18,21 @@ import { invoicesLeft } from '../services/notifications';
 import { ACTIVE_STATUSES } from '../services/invoices';
 import { updateUser } from '../services/api';
 import { Package as PackageIcon, BookUser, Tags, BarChart3, LifeBuoy, Check, Minus, KeyRound, Route, Gauge, GraduationCap, ShieldCheck, Activity } from 'lucide-react';
-import { PortalOverview, Journey, Usage, ModelInvoices, PlanBilling, Consulting, Security, PortalButton, TermsGate } from './dashboard/Portal';
+import { PortalOverview, Journey, Usage, Arrears, ModelInvoices, PlanBilling, Consulting, Security, PortalButton, TermsGate } from './dashboard/Portal';
 import ApiKeys from './dashboard/ApiKeys';
 import { stageOf, STAGE_BADGE } from '../services/lifecycle';
 import { feature } from '../services/platform';
 import { useDbVersion } from '../hooks/useDb';
 import CompanyReports from './dashboard/CompanyReports';
+import MyReports from './dashboard/MyReports';
+import Entities from './dashboard/Entities';
+import { LIVE } from '../services/http';
+import * as live from '../services/live';
 import CustomerSupport from './dashboard/CustomerSupport';
 import { PERMISSIONS, ROLES, TEAM_ROLES, ROLE_HINT, normalizeRole } from '../services/permissions';
 import { useLang, errText } from '../i18n/LanguageContext';
+import { useTabInView } from '../hooks/useTabInView';
+import { dayOf } from '../utils/day';
 
 const fmtDate = (d, locale = 'en-GB') => new Date(d).toLocaleDateString(locale, { day: '2-digit', month: 'short', year: 'numeric' });
 const fmtTime = (d, locale = 'en-GB') => new Date(d).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' });
@@ -37,7 +43,7 @@ const statusBadge = { Success: 'green', Processing: 'blue', Queued: 'orange', Fa
 function statsFromInvoices(invoices) {
   const days = Array.from({ length: 14 }, (_, i) => {
     const d = new Date(); d.setDate(d.getDate() - (13 - i));
-    const key = d.toISOString().slice(0, 10);
+    const key = dayOf(d);
     const list = invoices.filter((x) => x.createdAt.slice(0, 10) === key);
     return { date: key, sent: list.filter((x) => x.status === 'Success').length, failed: list.filter((x) => x.status === 'Failed').length };
   });
@@ -238,8 +244,11 @@ function TeamUsers({ user, onSaved, setTab }) {
   const limit = user.subscription?.usersLimit || 0;
   const team = user.teamUsers || [];
   const activeCount = 1 + team.filter((m) => m.status === 'Active').length;
-  const setMember = (id, patch) => updateUser(user.id, (u) => ({ teamUsers: (u.teamUsers || []).map((m) => (m.id === id ? { ...m, ...patch } : m)) }));
-  const removeMember = (id) => updateUser(user.id, (u) => ({ teamUsers: (u.teamUsers || []).filter((m) => m.id !== id) }));
+  const run = async (fn) => { setError(''); setBusy(true); try { await fn(); } catch (er) { setError(er); } finally { setBusy(false); } };
+  const setMember = (id, patch) => run(() => (LIVE ? live.setMember(id, patch) : changeMember(id, patch)));
+  const removeMember = (id) => run(() => (LIVE ? live.removeMember(id) : dropMember(id)));
+  const changeMember = (id, patch) => updateUser(user.id, (u) => ({ teamUsers: (u.teamUsers || []).map((m) => (m.id === id ? { ...m, ...patch } : m)) }));
+  const dropMember = (id) => updateUser(user.id, (u) => ({ teamUsers: (u.teamUsers || []).filter((m) => m.id !== id) }));
   const pending = user.subscription?.pendingChange ? getPackage(user.subscription.pendingChange.packageId) : null;
   const overAfterChange = pending && activeCount > pending.users;
 
@@ -318,7 +327,7 @@ function TeamUsers({ user, onSaved, setTab }) {
           <div style={{ flex: 1 }}>
             <b>{t('User added. Share these sign-in details:')}</b>
             <div dir="ltr" style={{ fontFamily: 'monospace', marginTop: 4 }}>{invite.email} · {invite.password}</div>
-            <small className="muted">{t('Demo only: a real system emails an invitation link instead.')}</small>
+            <small className="muted">{t(LIVE ? 'We also emailed them. They choose their own password at the first sign-in.' : 'Demo only: a real system emails an invitation link instead.')}</small>
           </div>
           <button className="ab-close" onClick={() => setInvite(null)} aria-label={t('Close')}>×</button>
         </div>
@@ -348,9 +357,11 @@ const NAV_GROUPS = [
     { id: 'overview', icon: LayoutDashboard, label: 'Overview', perm: 'dashboard' },
     { id: 'journey', icon: Route, label: 'Onboarding & linking', perm: 'usage' },
     { id: 'usage', icon: Gauge, label: 'Usage', perm: 'usage' },
+    { id: 'arrears', icon: AlertCircle, label: 'Amounts due', perm: 'modelInvoices' },
     { id: 'invoices-model', icon: Receipt, label: 'Model invoices', perm: 'modelInvoices' },
     { id: 'plan', icon: CreditCard, label: 'Plan & billing', perm: 'billing' },
-    { id: 'consulting', icon: GraduationCap, label: 'Consulting', perm: 'support' },
+    { id: 'my-reports', icon: BarChart3, label: 'Reports', perm: 'reports' },
+    ...(LIVE ? [] : [{ id: 'consulting', icon: GraduationCap, label: 'Consulting', perm: 'support' }]),
     { id: 'support', icon: LifeBuoy, label: 'Support', perm: 'support' },
   ] },
   { label: 'Company', items: [
@@ -362,7 +373,7 @@ const NAV_GROUPS = [
   { label: 'Invoicing (phase 2)', phase2: true, items: [
     { id: 'invoicing', icon: Activity, label: 'Invoicing overview', perm: 'dashboard' },
     { id: 'invoices', icon: FileText, label: 'Invoices', perm: 'dashboard' },
-    { id: 'reports', icon: BarChart3, label: 'Reports', perm: 'reports' },
+    { id: 'reports', icon: BarChart3, label: 'Invoice reports', perm: 'reports' },
     { id: 'customers', icon: BookUser, label: 'Customers', perm: 'dashboard' },
     { id: 'categories', icon: Tags, label: 'Categories', perm: 'dashboard' },
     { id: 'items', icon: PackageIcon, label: 'Items', perm: 'dashboard' },
@@ -377,12 +388,14 @@ export default function Dashboard() {
   const [params, setParams] = useSearchParams();
   useDbVersion();
   const invoicingOn = feature('customerInvoicing');
-  const groups = NAV_GROUPS.filter((g) => !g.phase2 || invoicingOn).map((g) => ({ ...g, items: g.items.filter((i) => can(i.perm)) })).filter((g) => g.items.length);
+  const unpaid = stageOf(user) === 'Awaiting payment'; // stays on this page until the payment arrives (CUS-07)
+  const groups = NAV_GROUPS.filter((g) => !g.phase2 || invoicingOn).map((g) => ({ ...g, items: g.items.filter((i) => can(i.perm) && (!unpaid || ['overview', 'support', 'security'].includes(i.id))) })).filter((g) => g.items.length);
   const allowed = groups.flatMap((g) => g.items);
   const asked = params.get('tab') === 'master' ? 'customers' : params.get('tab') === 'addon' ? 'usage' : params.get('tab'); // old links
   const tab = allowed.some((n) => n.id === asked) ? asked : 'overview';
   const setTab = (id) => setParams(id === 'overview' ? {} : { tab: id }, { replace: false });
   const flash = location.state?.flash;
+  useTabInView('.dash-tabs button.on', tab);
 
   // Fill in sample statistics for accounts that bought a package before they existed.
   useEffect(() => {
@@ -434,6 +447,7 @@ export default function Dashboard() {
         {tab === 'invoicing' && <Overview user={user} setTab={setTab} />}
         {tab === 'journey' && <Journey user={user} />}
         {tab === 'usage' && <Usage user={user} />}
+        {tab === 'arrears' && <Arrears user={user} onSaved={refreshUser} />}
         {tab === 'invoices-model' && <ModelInvoices user={user} />}
         {tab === 'consulting' && <Consulting user={user} />}
         {tab === 'security' && <Security user={user} />}
@@ -443,7 +457,8 @@ export default function Dashboard() {
         {tab === 'categories' && <MasterData key="categories" page="categories" />}
         {tab === 'items' && <MasterData key="items" page="items" />}
         {tab === 'plan' && <PlanBilling user={user} onSaved={refreshUser} initialDowngrade={location.state?.downgradeTo} />}
-        {tab === 'company' && <CompanyForm user={user} onSaved={refreshUser} />}
+        {tab === 'my-reports' && <MyReports user={user} />}
+        {tab === 'company' && <><CompanyForm user={user} onSaved={refreshUser} /><Entities user={user} /></>}
         {tab === 'users' && <TeamUsers user={user} onSaved={refreshUser} setTab={setTab} />}
         {tab === 'reports' && <CompanyReports />}
         {tab === 'support' && <CustomerSupport />}

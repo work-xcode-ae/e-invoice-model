@@ -5,7 +5,7 @@
 // when the plan says so; held until the customer is active and 14 days have passed; cancelled by a refund in
 // that window, reversed (negative balance carried) by an exceptional refund after it.
 import { read, write, fail, delay, getUsers, getUserById, updateUser } from './api';
-import { getPlatform } from './platform';
+import { getPlatform, partnersOn } from './platform';
 import { addAudit } from './audit';
 import { createTask, completeTasksFor } from './tasks';
 import { sendRaw } from './messaging';
@@ -22,7 +22,7 @@ export const PARTNER_STATUSES = ['Applied', 'Under review', 'Plan assigned', 'Ac
 
 export const getPartners = () => read(P_KEY, []);
 export const getPartner = (id) => getPartners().find((p) => p.id === id) || null;
-export const partnerByCode = (code) => getPartners().find((p) => p.code && p.code.toLowerCase() === String(code || '').trim().toLowerCase() && p.status === 'Active') || null;
+export const partnerByCode = (code) => !partnersOn() ? null : getPartners().find((p) => p.code && p.code.toLowerCase() === String(code || '').trim().toLowerCase() && p.status === 'Active') || null;
 const savePartners = (list) => write(P_KEY, list);
 const patchPartner = (id, fn) => {
   const list = getPartners();
@@ -108,6 +108,7 @@ export const savePartnerProfile = (id, patch) => patchPartner(id, (p) => ({ ...p
 // ---------- Attribution (PRT-04, BR-14) ----------
 /** A visitor arrived with ?ref=CODE: remember it for 90 days in this browser. */
 export function captureReferral(code) {
+  if (!partnersOn()) return null;
   const p = partnerByCode(code);
   if (!p) return null;
   const days = getPlatform().durations.referralDays;
@@ -115,6 +116,7 @@ export function captureReferral(code) {
   return p;
 }
 export function activeReferral() {
+  if (!partnersOn()) return null;
   const r = read(REF_KEY, null);
   if (!r || new Date(r.expires) < new Date()) return null;
   return r;
@@ -122,6 +124,7 @@ export function activeReferral() {
 
 /** Attach a customer to a partner. One partner per customer: an existing link is never replaced except by the manager. */
 export function attributeCustomer(userId, partnerId, method, { force = false } = {}) {
+  if (!partnersOn()) return { ok: false, off: true };
   const u = getUserById(userId);
   if (!u) throw fail('User not found.');
   if (u.partner && !force) return { ok: false, existing: u.partner };
@@ -146,6 +149,7 @@ const saveCommissions = (list) => write(C_KEY, list);
 
 /** Called after every customer payment. `lines` are the invoice lines (amounts excl. VAT). */
 export function onPayment(userId, { invoiceId, type, lines, paidAt = iso() }) {
+  if (!partnersOn()) return;
   const u = getUserById(userId);
   const link = u?.partner;
   if (!link) return null;
@@ -174,6 +178,7 @@ export function onPayment(userId, { invoiceId, type, lines, paidAt = iso() }) {
 
 /** Held → Due once the customer is active and the hold period has passed (BR-16). */
 export function releaseCommissions() {
+  if (!partnersOn()) return;
   const list = getCommissions();
   let changed = false;
   const next = list.map((c) => {
@@ -187,6 +192,7 @@ export function releaseCommissions() {
 
 /** Refund: in the hold window the commission is cancelled; after it, it is reversed as a negative entry (BR-17). */
 export function onRefund(userId, invoiceIds) {
+  if (!partnersOn()) return;
   const list = getCommissions();
   const hit = list.filter((c) => c.customerId === userId && (!invoiceIds || invoiceIds.includes(c.invoiceId)) && !['Cancelled', 'Reversed'].includes(c.status) && c.amount > 0);
   if (!hit.length) return;

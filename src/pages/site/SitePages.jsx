@@ -3,15 +3,17 @@
 import { useMemo, useState } from 'react';
 import { Link, useParams, useSearchParams, useNavigate } from 'react-router-dom';
 import {
-  CheckCircle2, Loader2, AlertCircle, Handshake, Users, Wrench, BadgePercent, Send, ArrowRight, MessageCircle,
+  CheckCircle2, Loader2, AlertCircle, Handshake, Users, Wrench, BadgePercent, Send, ArrowRight,
   FileText, ShieldCheck, Clock, Calendar, Megaphone, Share2, Upload,
 } from 'lucide-react';
 import PageHero from '../../components/PageHero';
 import HowItWorks from '../../components/HowItWorks';
 import { VideoSlot, AdSlot } from '../../components/Site';
 import { useSeo, usePage } from '../../components/Brd';
+import { LIVE } from '../../services/http';
+import * as live from '../../services/live';
 import { useLang, errText } from '../../i18n/LanguageContext';
-import { getPlatform, localized, currentPolicy } from '../../services/platform';
+import { getPlatform, localized, currentPolicy, partnersOn } from '../../services/platform';
 import { applyAsPartner, captureReferral, partnerByCode } from '../../services/partners';
 import { createLead, unsubscribe, getLead } from '../../services/crm';
 import { submitAd } from '../../services/ads';
@@ -26,15 +28,15 @@ export function HowItWorksPage() {
   const page = usePage('howItWorks');
   const steps = [
     ['Choose and pay', 'Pick a package, monthly or annual, and pay by card (or bank transfer for annual). Your tax invoice is emailed at once.'],
-    ['Upload documents', 'Trade licence, Emirates ID of the authorised person, VAT certificate if registered and the authorisation letter.'],
-    ['Review', 'Our customer service team reviews them within 4 working hours. If something is missing we complete it with you — no rejection.'],
+    ['Upload documents', 'Trade licence, VAT certificate if registered and the memorandum of association.'],
+    ['Review', 'Our customer service team reviews them within 4 working hours. If something is missing we tell you what to upload.'],
     ['Link through EmaraTax', 'Authorise Model as your provider in EmaraTax. We retrieve and verify your Peppol ID (0235:TIN).'],
     ['Activation', 'Your account is active and your subscription year starts today. Open the billing portal from your dashboard.'],
     ['Issue invoices', 'Issue and receive e-invoices in the approved billing portal. We count the documents you send and show your usage.'],
   ];
   return (
     <>
-      <PageHero title={page.title} subtitle={page.subtitle} />
+      <PageHero image={page.heroImage} title={page.title} subtitle={page.subtitle} />
       <section className="section">
         <div className="container">
           <div className="grid grid-3">
@@ -68,7 +70,7 @@ export function FaqPage() {
   const faqs = getPlatform().content.faqs;
   return (
     <>
-      <PageHero title={page.title} subtitle={page.subtitle} />
+      <PageHero image={page.heroImage} title={page.title} subtitle={page.subtitle} />
       <section className="section">
         <div className="container" style={{ maxWidth: 860 }}>
           <div className="faq">
@@ -96,7 +98,7 @@ export function NewsPage() {
   const item = id && list.find((n) => n.id === id);
   return (
     <>
-      <PageHero title={item ? localized(item, 'title', lang, t) : page.title} subtitle={item ? fmtDate(item.date, locale) : page.subtitle} crumb={t('News')} />
+      <PageHero image={page.heroImage} title={item ? localized(item, 'title', lang, t) : page.title} subtitle={item ? fmtDate(item.date, locale) : page.subtitle} crumb={t('News')} />
       <section className="section">
         <div className="container grid" style={{ gridTemplateColumns: 'minmax(0, 2.2fr) minmax(0, 1fr)', gap: 24 }}>
           <div className="grid" style={{ gap: 16 }}>
@@ -129,8 +131,66 @@ export function NewsPage() {
   );
 }
 
-/* ====================== Become a partner (PRT-02) ====================== */
-export function PartnerPage() {
+/* ====================== Become a partner (WEB-01) ====================== */
+/** Introduction and a short request form. The request becomes a CRM lead. The full programme is a later phase. */
+export function PartnerPage() { return partnersOn() ? <PartnerProgramPage /> : <PartnerRequestPage />; }
+
+function PartnerRequestPage() {
+  const { t } = useLang();
+  useSeo('partner');
+  const page = usePage('partner');
+  const emirates = getPlatform().registration.emirates;
+  const [f, setF] = useState({ company: '', name: '', email: '', phone: '', emirate: '', message: '' });
+  const [err, setErr] = useState({});
+  const [done, setDone] = useState(null);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const submit = async (e) => {
+    e.preventDefault();
+    const er = {};
+    if (!f.company.trim()) er.company = 'Enter the company name.';
+    if (!f.name.trim()) er.name = 'Please enter your name.';
+    if (!/^\S+@\S+\.\S+$/.test(f.email)) er.email = 'Enter a valid email.';
+    if (!/^\+?[\d\s-]{8,15}$/.test(f.phone)) er.phone = 'Enter a valid mobile number.';
+    setErr(er);
+    if (Object.keys(er).length) return;
+    if (LIVE) { try { setDone({ id: (await live.partnerForm({ name: f.name, company: f.company, email: f.email, phone: f.phone, message: [f.emirate, f.message].filter(Boolean).join(' · ') })).number }); } catch (x) { setErr({ message: x }); } return; }
+    setDone(createLead({ name: f.name, company: f.company, email: f.email, phone: f.phone, source: 'Become a partner form', note: [f.emirate, f.message].filter(Boolean).join(' · ') }));
+  };
+  const I = (k, l, ltr) => <div className="field"><label htmlFor={`pr-${k}`}>{t(l)}</label><input id={`pr-${k}`} className={`input ${err[k] ? 'invalid' : ''}`} dir={ltr ? 'ltr' : undefined} value={f[k]} onChange={set(k)} />{err[k] && <span className="err">{t(err[k])}</span>}</div>;
+  return (
+    <>
+      <PageHero image={page.heroImage} title={page.title} subtitle={page.subtitle} />
+      <section className="section">
+        <div className="container grid grid-2" style={{ alignItems: 'start' }}>
+          <div className="card">
+            <h3>{t('Who we work with')}</h3>
+            <ul className="req-list">
+              <li><Handshake size={16} /> {t('Accounting and audit firms whose clients must move to e-invoicing.')}</li>
+              <li><Wrench size={16} /> {t('ERP and software companies that connect invoicing systems.')}</li>
+              <li><Users size={16} /> {t('Business advisers and service centres that support companies in the UAE.')}</li>
+            </ul>
+            <h4 className="mt-2">{t('What happens next')}</h4>
+            <p className="mb-0">{t('Send the form. Our sales team contacts you within one working day to agree how we can work together.')}</p>
+          </div>
+          <div className="card">
+            <h3>{t('Send your request')}</h3>
+            {done ? <div className="alert success"><CheckCircle2 size={18} /> {t('Request {id} received. We will contact you within one working day.', { id: done.id })}</div> : (
+              <form className="form-grid" onSubmit={submit} noValidate>
+                {I('company', 'Company name')}{I('name', 'Contact name')}{I('email', 'Email', true)}{I('phone', 'Mobile', true)}
+                <div className="field full"><label htmlFor="pr-em">{t('Emirate')}</label><select id="pr-em" className="input" value={f.emirate} onChange={set('emirate')}><option value="">—</option>{emirates.map((x) => <option key={x} value={x}>{t(x)}</option>)}</select></div>
+                <div className="field full"><label htmlFor="pr-msg">{t('Tell us about your company')}</label><textarea id="pr-msg" className="input" rows="3" value={f.message} onChange={set('message')} />{err.message && <span className="err">{errText(t, err.message)}</span>}</div>
+                <button className="btn btn-primary full"><Send size={16} /> {t('Send request')}</button>
+              </form>
+            )}
+          </div>
+        </div>
+      </section>
+    </>
+  );
+}
+
+/* Partner programme, later phase: shown only while Settings → Features → Partner programme is on. */
+function PartnerProgramPage() {
   const { t } = useLang();
   useSeo('partner');
   const page = usePage('partner');
@@ -150,7 +210,7 @@ export function PartnerPage() {
   const tpl = p.commissionTemplates;
   return (
     <>
-      <PageHero title={page.title} subtitle={page.subtitle} />
+      <PageHero image={page.heroImage} title={page.title} subtitle={page.subtitle} />
       <section className="section">
         <div className="container">
           <div className="grid grid-3">
@@ -295,42 +355,58 @@ export function ObligationTool() {
   const [a, setA] = useState({ revenue: '', b2b: '', volume: '', name: '', company: '', email: '', phone: '' });
   const [result, setResult] = useState(null);
   const set = (k) => (e) => setA({ ...a, [k]: e.target.value });
-  const ready = a.revenue && a.b2b && a.volume;
+  const ready = a.revenue && a.b2b && a.volume && (/^\S+@\S+\.\S+$/.test(a.email) || /^\+?[\d\s-]{8,15}$/.test(a.phone)); // the result always reaches the CRM
 
-  const run = (e) => {
-    e.preventDefault();
+  const [err, setErr] = useState(null);
+  const run = async (e) => {
+    e.preventDefault(); setErr(null);
     const rev = REVENUE.find((r) => r[0] === a.revenue);
     const obligated = a.revenue !== 'lt3' && (a.b2b === 'yes' || a.revenue === 'gov');
     const phase = a.revenue === 'gov' ? ob.phases.find((p) => p.id === 'gov') : a.revenue === 'gte50' ? ob.phases.find((p) => p.id === 'large') : ob.phases.find((p) => p.id === 'other');
     const monthly = Number(a.volume);
     const pkg = monthly > 500 ? packages.find((p) => p.id === 'enterprise') : monthly <= 8 ? packages.find((p) => p.id === 'freemium') : packages.filter((p) => !p.custom && p.active !== false).find((p) => Number(p.transactions) >= monthly) || packages.find((p) => p.id === 'premium');
     const res = { obligated, phase, pkg, rev };
+    if (LIVE) {
+      try {
+        const r = await live.obligation({ name: a.name || null, company: a.company || null, email: a.email || null, phone: a.phone || null, annualRevenue: rev?.[2] || 0, government: a.revenue === 'gov', monthlyDocuments: monthly || 0, sentBy });
+        setResult({ ...res, phase: ob.phases.find((p) => p.id === r.phaseId) || phase, pkg: monthly > 500 ? pkg : packages.find((p) => p.id === r.packageId) || pkg, lead: r.leadNumber, share: r.shareLink });
+      } catch (x) { setErr(x); }
+      return;
+    }
     setResult(res);
-    if (a.email || a.phone) {
+    {
       createLead({ name: a.name || a.company, company: a.company, email: a.email, phone: a.phone, source: 'Obligation tool', package: pkg?.name, sentBy, partnerId: refCode ? partnerByCode(refCode)?.id : null, tool: { revenue: rev?.[1], b2b: a.b2b, monthly, obligated, goLive: phase?.goLive, package: pkg?.name } });
     }
   };
-  const regLink = result ? `/register?package=${result.pkg?.id}&company=${encodeURIComponent(a.company)}&email=${encodeURIComponent(a.email)}&name=${encodeURIComponent(a.name)}${refCode ? `&ref=${refCode}` : ''}` : '';
-  const shareUrl = `${window.location.origin}/check?${refCode ? `ref=${refCode}&` : ''}by=${encodeURIComponent(a.name || sentBy || '')}`;
+  const regLink = result ? `/register?package=${result.pkg?.id}&company=${encodeURIComponent(a.company)}&email=${encodeURIComponent(a.email)}&name=${encodeURIComponent(a.name)}&phone=${encodeURIComponent(a.phone)}&volume=${encodeURIComponent(a.volume)}${refCode ? `&ref=${refCode}` : ''}${result.lead ? `&lead=${result.lead}` : ''}` : '';
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try { await navigator.clipboard.writeText(shareUrl); } catch {
+      const x = document.createElement('textarea'); x.value = shareUrl; document.body.appendChild(x); x.select(); document.execCommand('copy'); x.remove();
+    }
+    setCopied(true); setTimeout(() => setCopied(false), 2500);
+  };
+  const shareUrl = result?.share || `${window.location.origin}/check?${refCode ? `ref=${refCode}&` : ''}by=${encodeURIComponent(a.name || sentBy || '')}`;
 
   return (
     <>
-      <PageHero title={page.title} subtitle={page.subtitle} />
+      <PageHero image={page.heroImage} title={page.title} subtitle={page.subtitle} />
       <section className="section">
         <div className="container grid grid-2" style={{ alignItems: 'start' }}>
           <form className="card" onSubmit={run}>
-            {sentBy && <div className="alert info mb-2"><Share2 size={16} /> {t('Shared with you by {name}', { name: sentBy })}</div>}
+            {sentBy && !/^LD-/.test(sentBy) && <div className="alert info mb-2"><Share2 size={16} /> {t('Shared with you by {name}', { name: sentBy })}</div>}
             <div className="field"><label>{t('Annual revenue')}</label><select className="input" value={a.revenue} onChange={set('revenue')}><option value="">—</option>{REVENUE.map(([id, l]) => <option key={id} value={id}>{t(l)}</option>)}</select></div>
             <div className="field mt-2"><label>{t('Do you invoice other businesses or the government (B2B / B2G)?')}</label>
               <div className="flex gap-1">{['yes', 'no'].map((v) => <label key={v} className={`option-row ${a.b2b === v ? 'on' : ''}`} style={{ flex: 1 }}><span className="flex items-center gap-1"><input type="radio" checked={a.b2b === v} onChange={() => setA({ ...a, b2b: v })} /> {t(v === 'yes' ? 'Yes' : 'No')}</span></label>)}</div></div>
             <div className="field mt-2"><label>{t('Invoices and credit notes you send per month')}</label><input className="input" type="number" min="0" dir="ltr" value={a.volume} onChange={set('volume')} placeholder="120" /></div>
-            <h4 className="mt-3">{t('Get the result by email (optional)')}</h4>
+            <h4 className="mt-3">{t('Your details (an email or a mobile number)')}</h4>
             <div className="form-grid">
               <div className="field"><label>{t('Name')}</label><input className="input" value={a.name} onChange={set('name')} /></div>
               <div className="field"><label>{t('Company')}</label><input className="input" value={a.company} onChange={set('company')} /></div>
               <div className="field"><label>{t('Email')}</label><input className="input" dir="ltr" value={a.email} onChange={set('email')} /></div>
               <div className="field"><label>{t('Mobile')}</label><input className="input" dir="ltr" value={a.phone} onChange={set('phone')} /></div>
             </div>
+            {err && <div className="alert error mt-2"><AlertCircle size={18} /> {errText(t, err)}</div>}
             <button className="btn btn-primary btn-block mt-2" disabled={!ready}>{t('Check my obligation')}</button>
           </form>
 
@@ -351,8 +427,9 @@ export function ObligationTool() {
                 <div className="flex gap-1 wrap">
                   {result.pkg?.custom ? <Link to="/contact?enterprise=1" className="btn btn-primary">{t('Request an Enterprise quote')}</Link>
                     : <button className="btn btn-primary" onClick={() => navigate(regLink)}>{t('Subscribe and pay')} <ArrowRight size={16} className="flip-rtl" /></button>}
-                  <a className="btn btn-success" href={`https://wa.me/?text=${encodeURIComponent(`${t('Check if your company must e-invoice:')} ${shareUrl}`)}`} target="_blank" rel="noreferrer"><MessageCircle size={16} /> {t('Send via WhatsApp')}</a>
+                  <button type="button" className="btn btn-outline" onClick={copy}>{copied ? <CheckCircle2 size={16} /> : <Share2 size={16} />} {t(copied ? 'Link copied' : 'Copy link to share')}</button>
                 </div>
+                {!LIVE && <p className="muted mb-0" style={{ fontSize: 13 }}>{t('The shared link shows your name to the person you send it to.')}</p>}
               </div>
             ) : (
               <div className="card"><ShieldCheck size={22} color="#1a86a6" /><h3 className="mt-1">{t('What you will see')}</h3><ul className="req-list"><li><CheckCircle2 size={16} /> {t('Whether e-invoicing applies to you')}</li><li><CheckCircle2 size={16} /> {t('Your deadline to appoint a provider and to go live')}</li><li><CheckCircle2 size={16} /> {t('The penalties for missing it')}</li><li><CheckCircle2 size={16} /> {t('The package that fits your volume, with a link to subscribe')}</li></ul></div>

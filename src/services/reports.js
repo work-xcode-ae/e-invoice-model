@@ -1,9 +1,13 @@
 // Reporting for the system admin (sales, companies, invoices) and for each customer company.
+import { LIVE } from './http';
+import * as live from './live';
+import { sales as liveSales, overview as liveOverview } from './liveReports';
 import { customers } from './admin';
-import { getPackage, periodPrice } from '../data/packages';
+import { activePackages, getPackage, periodPrice } from '../data/packages';
 import { ACTIVE_STATUSES } from './invoices';
 import { read, write } from './api';
 import { billingRate } from './tax';
+import { monthOf } from '../utils/day';
 
 /** Amount without VAT for a stored payment (uses the VAT it was charged; older payments were 5%). */
 const exVat = (p) => (p.vat !== undefined ? p.total - p.vat : p.total / (1 + (p.vatRate ?? 5) / 100));
@@ -12,7 +16,7 @@ const exVat = (p) => (p.vat !== undefined ? p.total - p.vat : p.total / (1 + (p.
 export const FINANCE_KEY = 'mei_finance';
 export const DEFAULT_FINANCE = { deliveryCost: 0.35, gatewayPct: 2.9, gatewayFixed: 1, monthlyFixed: 500 };
 export const getFinance = () => ({ ...DEFAULT_FINANCE, ...read(FINANCE_KEY, {}) });
-export const saveFinance = (f) => write(FINANCE_KEY, Object.fromEntries(Object.entries(f).map(([k, v]) => [k, Number(v) || 0])));
+export const saveFinance = (f) => (LIVE ? live.saveFinance(Object.fromEntries(Object.entries(f).map(([k, v]) => [k, Number(v) || 0]))) : write(FINANCE_KEY, Object.fromEntries(Object.entries(f).map(([k, v]) => [k, Number(v) || 0]))));
 
 
 export const RANGES = [
@@ -48,7 +52,7 @@ export function resolveRange(r) {
 }
 export const rangeKey = (r) => (r && typeof r === 'object' ? `${r.from}_${r.to}` : String(r));
 const sum = (arr, f = (x) => x) => arr.reduce((a, x) => a + (Number(f(x)) || 0), 0);
-const monthKey = (d) => new Date(d).toISOString().slice(0, 7);
+const monthKey = (d) => monthOf(new Date(d));
 
 /** Last N calendar months as [{ key: 'YYYY-MM', date }], oldest first. */
 export function lastMonths(n = 12) {
@@ -86,6 +90,7 @@ const subStatus = (s) => (!s ? 'No package' : s.locked ? 'Refunded (Locked)' : n
 
 /** One row per customer company with invoice, usage and revenue statistics. */
 export function companyStats() {
+  if (LIVE) return live.stats();
   const monthStart = new Date(); monthStart.setDate(1); monthStart.setHours(0, 0, 0, 0);
   return customers().map((u) => {
     const s = u.subscription;
@@ -131,6 +136,7 @@ export function allPayments() {
 
 export function salesReport(rangeId = '12m') {
   const { from, to } = resolveRange(rangeId);
+  if (LIVE) return liveSales({ from: dayStr(from), to: dayStr(to) }, getFinance(), PAYMENT_TYPES);
   const pays = allPayments();
   const len = to.getTime() - from.getTime();
   const inR = pays.filter((p) => inRange(p.date, from, to));
@@ -150,7 +156,7 @@ export function salesReport(rangeId = '12m') {
   inR.forEach((p) => { const i = bucketOf(b, p.date); if (i >= 0) series[i].parts[p.total < 0 ? 'Refund' : p.type] = (series[i].parts[p.total < 0 ? 'Refund' : p.type] || 0) + Math.abs(p.total); });
 
   const byType = PAYMENT_TYPES.map((t) => ({ ...t, value: sum(inR.filter((p) => p.type === t.id && p.total > 0), (p) => p.total), count: inR.filter((p) => p.type === t.id).length }));
-  const pkgIds = ['basic', 'standard', 'platinum'];
+  const pkgIds = activePackages().map((p) => p.id);
   const byPackage = pkgIds.map((id) => ({
     id, name: getPackage(id)?.name, price: getPackage(id)?.price,
     revenue: sum(inR.filter((p) => p.packageId === id && p.total > 0), (p) => p.total),
@@ -270,6 +276,7 @@ export async function exportSheets(fileName, sheets) {
 // ---------------- System admin overview ----------------
 /** Everything the product owner checks first: business, packages, sync and company balances. */
 export function adminOverview() {
+  if (LIVE) return liveOverview(getFinance(), PAYMENT_TYPES, lastMonths(6));
   const comps = companyStats();
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const monthStart = new Date(today); monthStart.setDate(1);
@@ -279,7 +286,7 @@ export function adminOverview() {
   const pending = all.filter((i) => ACTIVE_STATUSES.includes(i.status));
   const failed = all.filter((i) => i.status === 'Failed');
   const month = salesReport('30d');
-  const pkgs = ['basic', 'standard', 'platinum'].map((id) => {
+  const pkgs = activePackages().map((p) => p.id).map((id) => {
     const p = getPackage(id);
     const subs = comps.filter((c) => c.packageId === id);
     const active = subs.filter((c) => c.status === 'Active');
@@ -332,6 +339,6 @@ export function allInvoiceRows(rangeId = '30d') {
   const { from, to } = resolveRange(rangeId);
   return customers().flatMap((u) => (u.invoices || []).filter((i) => inRange(i.createdAt, from, to)).map((i) => ({
     id: `${u.id}-${i.id}`, invoice: i.id, date: i.createdAt, company: u.company?.name || u.fullName, customer: i.customerName,
-    source: i.source, status: i.status, net: +(i.subtotal - (i.discount || 0)).toFixed(2), vat: i.vat, total: i.total, retries: i.retryCount || 0, qvalia: i.wlInvoiceId || '',
+    source: i.source, status: i.status, net: +(i.subtotal - (i.discount || 0)).toFixed(2), vat: i.vat, total: i.total, retries: i.retryCount || 0, reference: i.wlInvoiceId || '',
   }))).sort((a, b) => b.date.localeCompare(a.date));
 }

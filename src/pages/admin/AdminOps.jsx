@@ -3,19 +3,25 @@ import { useSearchParams } from 'react-router-dom';
 import {
   RotateCcw, Ban, Pause, Play, CheckCircle2, XCircle, Loader2, Paperclip, Save, Undo2, AlertCircle, Trash2, Database, Plug,
 } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
+import { LIVE } from '../../services/http';
+import * as live from '../../services/live';
 import { useLang, errText } from '../../i18n/LanguageContext';
 import { useDbVersion } from '../../hooks/useDb';
 import { queueItems, savePackage, resetPackages, packages, companies, saveAddon, addOns } from '../../services/admin';
-import { adminOverview } from '../../services/reports';
+import { adminOverview, thisMonth, DATE_PRESETS } from '../../services/reports';
+import { DateRangeFilter } from '../../components/AdminCharts';
+import LiveIntegrations from '../staff/LiveIntegrations';
+import { openFile } from '../../services/http';
 import { formatMoney } from '../../data/packages';
 import { retryInvoice, cancelInvoice, getSettings, saveSettings, MAX_RETRIES } from '../../services/invoices';
-import { allRefunds, approveRefund, rejectRefund } from '../../services/refunds';
+import { allRefunds, approveRefund, rejectRefund, payRefund } from '../../services/refunds';
 import { getLogs, clearLogs } from '../../services/logs';
 import { getUserById } from '../../services/api';
 import { fmtDate, fmtDateTime, timeAgo } from '../../utils/format';
 import { PageTitle, Badge, UsageBar, AdminInvoices } from './Admin';
 import { InvoiceDetail } from '../dashboard/Invoices';
-import { getQvaliaConfig, saveQvaliaConfig } from '../../services/qvalia';
+import { getAccessPointConfig, saveAccessPointConfig } from '../../services/accessPoint';
 import { PROFILES, ENDPOINT_SCHEMES } from '../../data/ubl';
 
 /* ====================== Invoices (with detail drawer) ====================== */
@@ -81,7 +87,7 @@ export function AdminQueue() {
 }
 
 /* ====================== Refund requests (admin review) ====================== */
-const CHECKLIST = ['Customer information', 'Payment details (Stripe)', 'Package usage (transactions)', 'Refund policy', 'Reason for refund', 'Supporting documents'];
+const CHECKLIST = ['Customer information', 'Payment details', 'Package usage (transactions)', 'Refund policy', 'Reason for refund', 'Supporting documents'];
 
 export function AdminRefunds() {
   const { t, locale } = useLang();
@@ -95,12 +101,19 @@ export function AdminRefunds() {
   const r = list.find((x) => x.id === openId);
   const allChecked = CHECKLIST.every((c) => checks[c]);
 
-  const approve = async () => { setBusy('approve'); setError(null); try { await approveRefund(r.userId, r.id); } catch (e) { setError(e); } setBusy(''); };
-  const reject = async () => { setBusy('reject'); setError(null); try { await rejectRefund(r.userId, r.id, note); setNote(''); } catch (e) { setError(e); } setBusy(''); };
+  const { staffCan } = useAuth();
+  const decides = staffCan('refunds', 'approve');
+  const pays = staffCan('refunds', 'execute');
+  const [amount, setAmount] = useState('');
+  const [ref, setRef] = useState('');
+  const run = async (key, fn) => { setBusy(key); setError(null); try { await fn(); setNote(''); setRef(''); setAmount(''); } catch (e) { setError(e); } setBusy(''); };
+  const approve = () => run('approve', () => approveRefund(r.userId, r.id, { amountExVat: amount === '' ? undefined : Number(amount), note }));
+  const pay = () => run('pay', () => payRefund(r.userId, r.id, ref));
+  const reject = () => run('reject', () => rejectRefund(r.userId, r.id, note));
 
   return (
     <>
-      <PageTitle title="Refund requests" sub="Review, approve or reject refund requests. Approved refunds are processed via Stripe and lock the package." />
+      <PageTitle title="Refund requests" sub="Review, approve or reject refund requests. The Super Admin decides, a credit note is issued and the package is locked. Finance then returns the money." />
       <div className="refund-admin">
         <div className="card">
           <div className="table-wrap">
@@ -108,7 +121,7 @@ export function AdminRefunds() {
               <thead><tr><th>{t('Request')}</th><th>{t('Company')}</th><th>{t('Amount')}</th><th>{t('Date')}</th><th>{t('Status')}</th></tr></thead>
               <tbody>
                 {list.map((x) => (
-                  <tr key={x.id + x.userId} onClick={() => { setOpenId(x.id); setChecks({}); setNote(''); setError(null); }} className={x.id === openId ? 'row-on' : ''}>
+                  <tr key={x.id + x.userId} onClick={() => { setOpenId(x.id); setChecks({}); setNote(''); setAmount(''); setRef(''); setError(null); }} className={x.id === openId ? 'row-on' : ''}>
                     <td dir="ltr"><strong>{x.id}</strong></td><td>{x.company}</td><td>{formatMoney(x.amount)}</td>
                     <td className="muted">{fmtDate(x.requestedAt, locale)}</td><td><Badge status={x.status} /></td>
                   </tr>
@@ -126,18 +139,21 @@ export function AdminRefunds() {
             </div>
             <div className="kv-grid">
               <div><span>{t('Customer')}</span><b>{r.company}</b></div>
-              <div><span>{t('Owner')}</span><b>{r.owner}</b></div>
-              <div><span>{t('Package')}</span><b>{t(r.packageName)}</b></div>
+              {r.owner && <div><span>{t('Owner')}</span><b>{r.owner}</b></div>}
+              {r.packageName && <div><span>{t('Package')}</span><b>{t(r.packageName)}</b></div>}
+              <div><span>{t('Payment method')}</span><b>{t(r.method || 'Card')}</b></div>
               <div><span>{t('Amount')}</span><b>{formatMoney(r.amount)}</b></div>
-              <div><span>{t('Payment ID')}</span><b dir="ltr">{r.paymentId}</b></div>
-              <div><span>{t('Usage')}</span><b><UsageBar used={r.usage?.used || 0} limit={r.usage?.limit || 0} /></b></div>
+              <div><span>{t(LIVE ? 'Invoice' : 'Payment ID')}</span><b dir="ltr">{r.paymentId}</b></div>
+              {r.usage && <div><span>{t('Usage')}</span><b><UsageBar used={r.usage?.used || 0} limit={r.usage?.limit || 0} /></b></div>}
               <div className="full"><span>{t('Reason')}</span><b>{t(r.reason)}</b></div>
               {r.comments && <div className="full"><span>{t('Comments')}</span><b>{r.comments}</b></div>}
-              {r.attachments?.length > 0 && <div className="full"><span>{t('Attachments')}</span><b>{r.attachments.map((a) => <span key={a} className="chip-mini" dir="ltr"><Paperclip size={12} /> {a}</span>)}</b></div>}
-              {r.stripeRefundId && <div className="full"><span>{t('Stripe refund ID')}</span><b dir="ltr">{r.stripeRefundId}</b></div>}
+              {r.attachments?.length > 0 && <div className="full"><span>{t('Attachments')}</span><b>{LIVE ? r.files.map((f) => <button key={f.id} className="chip-mini" dir="ltr" onClick={() => openFile(live.refundFile(f.id)).catch(setError)}><Paperclip size={12} /> {f.fileName}</button>) : r.attachments.map((a) => <span key={a} className="chip-mini" dir="ltr"><Paperclip size={12} /> {a}</span>)}</b></div>}
+              {r.stripeRefundId && <div className="full"><span>{t('Refund ID')}</span><b dir="ltr">{r.stripeRefundId}</b></div>}
             </div>
 
-            {r.status === 'Pending' && (
+            {r.exception && <div className="alert warn mt-2"><AlertCircle size={18} /> <span>{t('Exception: outside the refund rules.')} {(r.eligibilityReasons || []).map((x) => (typeof x === 'string' ? t(x) : t(x.key, x.vars))).join(' ')}</span></div>}
+            {r.status === 'Pending' && !decides && <div className="alert info mt-2"><AlertCircle size={18} /> {t('Waiting for the decision of the Super Admin.')}</div>}
+            {r.status === 'Pending' && decides && (
               <>
                 <h4 className="mt-2">{t('Review checklist')}</h4>
                 <div className="checklist-box">
@@ -146,20 +162,29 @@ export function AdminRefunds() {
                   ))}
                 </div>
                 <div className="field mt-2">
-                  <label>{t('Note to customer (required to reject)')}</label>
+                  <label>{t('Note (required to reject, and to approve an exception)')}</label>
                   <textarea className="input" style={{ minHeight: 70 }} value={note} onChange={(e) => setNote(e.target.value)} />
                 </div>
-                {error && <div className="alert error mt-1"><AlertCircle size={18} /> {errText(t, error)}</div>}
+                <div className="field mt-1" style={{ maxWidth: 320 }}><label>{t('Amount excl. VAT (empty = all of it)')}</label><input className="input input-sm" type="number" min="0" step="0.01" dir="ltr" value={amount} onChange={(e) => setAmount(e.target.value)} /></div>
                 <div className="flex gap-1 mt-2 wrap">
                   <button className="btn btn-success btn-sm" disabled={!allChecked || !!busy} onClick={approve} title={allChecked ? '' : t('Complete the checklist first')}>
-                    {busy === 'approve' ? <><Loader2 size={15} className="spin" /> {t('Processing refund via Stripe…')}</> : <><CheckCircle2 size={15} /> {t('Approve & refund')}</>}
+                    {busy === 'approve' ? <><Loader2 size={15} className="spin" /> {t('Approve')}</> : <><CheckCircle2 size={15} /> {t('Approve')}</>}
                   </button>
                   <button className="btn btn-danger btn-sm" disabled={!!busy} onClick={reject}>{busy === 'reject' ? <Loader2 size={15} className="spin" /> : <XCircle size={15} />} {t('Reject')}</button>
                 </div>
                 {!allChecked && <p className="muted mt-1" style={{ fontSize: 12.5 }}>{t('Tick every checklist item to enable approval.')}</p>}
               </>
             )}
-            {r.status === 'Processing' && <div className="alert info mt-2"><Loader2 size={18} className="spin" /> {t('Processing refund via Stripe…')}</div>}
+            {r.status === 'Approved' && (pays ? (
+              <div className="card-soft mt-2"><b>{t('Return the money')}</b>
+                <p className="muted mb-1" style={{ fontSize: 13 }}>{r.method === 'Bank transfer' ? t('Transfer the amount back to the customer, then enter the bank reference.') : t('The amount goes back to the card through the payment gateway.')}{r.dueBy ? ` ${t('Due by {date}.', { date: fmtDate(r.dueBy, locale) })}` : ''}</p>
+                <div className="flex gap-1 wrap">
+                  {r.method === 'Bank transfer' && <input className="input input-sm" dir="ltr" style={{ maxWidth: 200 }} placeholder={t('Bank reference')} value={ref} onChange={(e) => setRef(e.target.value)} />}
+                  <button className="btn btn-primary btn-sm" disabled={!!busy} onClick={pay}>{busy === 'pay' ? <Loader2 size={15} className="spin" /> : <CheckCircle2 size={15} />} {t(r.method === 'Bank transfer' ? 'Record the transfer' : 'Refund to the card')}</button>
+                </div>
+              </div>
+            ) : <div className="alert info mt-2"><AlertCircle size={18} /> {t('Approved. Finance returns the money.')}</div>)}
+            {error && <div className="alert error mt-1"><AlertCircle size={18} /> {errText(t, error)}</div>}
 
             <h4 className="mt-2">{t('History')}</h4>
             <ul className="tl-mini">
@@ -253,17 +278,20 @@ const LOG_TABS = [
 ];
 
 export function AdminLogs() {
+  const [range, setRange] = useState(thisMonth);
   const { t, locale } = useLang();
   useDbVersion();
   const [params, setParams] = useSearchParams();
   const type = params.get('type') || 'transaction';
-  const logs = getLogs(type);
+  const tabs = LOG_TABS.map(([k, label]) => [k, label]);
+  const logs = LIVE ? live.logs({ ...range, type: { transaction: 'Transaction', wl: 'Provider', error: 'Error', activity: 'Activity' }[type] || '' }) : getLogs(type);
   return (
     <>
       <PageTitle title="Reports & logs" sub="Transaction log, White Label responses, errors and user activity." />
       <div className="subtabs mb-2">
-        {LOG_TABS.map(([k, label]) => <button key={k} className={type === k ? 'on' : ''} onClick={() => setParams({ type: k })}>{t(label)} <span className="subtab-count">{getLogs(k).length}</span></button>)}
+        {tabs.map(([k, label]) => <button key={k} className={type === k ? 'on' : ''} onClick={() => setParams({ type: k })}>{t(label)}{!LIVE && <> <span className="subtab-count">{getLogs(k).length}</span></>}</button>)}
       </div>
+      {LIVE && <div className="mb-2"><DateRangeFilter value={range} onChange={setRange} presets={DATE_PRESETS} /></div>}
       <div className="card">
         <div className="table-wrap">
           <table>
@@ -331,14 +359,16 @@ export function AdminSettings() {
   );
 }
 
-/* ====================== Integrations (Qvalia) ====================== */
-export function AdminIntegrations() {
+/* ====================== Integrations (the access point) ====================== */
+export function AdminIntegrations() { return LIVE ? <LiveIntegrations /> : <SampleIntegrations />; }
+
+function SampleIntegrations() {
   const { t } = useLang();
   useDbVersion();
-  const cfg = getQvaliaConfig();
+  const cfg = getAccessPointConfig();
   const [health, setHealth] = useState(null);
   const [testing, setTesting] = useState(false);
-  const set = (k) => (e) => saveQvaliaConfig({ [k]: e.target.value });
+  const set = (k) => (e) => saveAccessPointConfig({ [k]: e.target.value });
 
   const test = async () => {
     setTesting(true); setHealth(null);
@@ -359,8 +389,8 @@ export function AdminIntegrations() {
           <div className="form-grid mt-2">
             <div className="field full"><label>{t('Mode')}</label>
               <div className="seg-choice two">
-                <button type="button" className={cfg.mode === 'simulation' ? 'on' : ''} onClick={() => saveQvaliaConfig({ mode: 'simulation' })}><b>{t('Simulation')}</b> {t('Realistic responses, nothing is sent')}</button>
-                <button type="button" className={cfg.mode === 'proxy' ? 'on' : ''} onClick={() => saveQvaliaConfig({ mode: 'proxy' })}><b>{t('Live (backend proxy)')}</b> {t('Sends to the access point through your server')}</button>
+                <button type="button" className={cfg.mode === 'simulation' ? 'on' : ''} onClick={() => saveAccessPointConfig({ mode: 'simulation' })}><b>{t('Simulation')}</b> {t('Realistic responses, nothing is sent')}</button>
+                <button type="button" className={cfg.mode === 'proxy' ? 'on' : ''} onClick={() => saveAccessPointConfig({ mode: 'proxy' })}><b>{t('Live (backend proxy)')}</b> {t('Sends to the access point through your server')}</button>
               </div>
             </div>
             <div className="field"><label>{t('Environment')}</label>
@@ -417,9 +447,9 @@ export function AdminIntegrations() {
           </ol>
           <h4 className="mt-2">{t('Run the backend proxy')}</h4>
           <pre className="code" dir="ltr">{`# in the project folder
-QVALIA_API_KEY=your-key QVALIA_ENV=test npm run proxy
+AP_API_KEY=your-key AP_ENV=test npm run proxy
 # (Windows PowerShell)
-$env:QVALIA_API_KEY="your-key"; npm run proxy`}</pre>
+$env:AP_API_KEY="your-key"; npm run proxy`}</pre>
           <p className="muted mb-0" style={{ fontSize: 13 }}>{t('The API key stays on the server. The browser never sees it.')}</p>
         </div>
       </div>

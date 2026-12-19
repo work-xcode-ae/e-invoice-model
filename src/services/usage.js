@@ -8,7 +8,9 @@ import { getPackage, FREE_DOCS_PER_YEAR } from '../data/packages';
 import { read } from './api';
 
 const iso = (d) => new Date(d).toISOString();
-const freeDocs = () => {
+/** The package's own number of free documents (BIL-02), or the general setting when the package has none. */
+const freeDocs = (pkg) => {
+  if (pkg && typeof pkg === 'object' && pkg.freeDocs !== undefined && pkg.freeDocs !== '' && pkg.freeDocs !== null) return Number(pkg.freeDocs);
   const s = read('mei_platform', {});
   return Number(s?.durations?.freeDocs ?? FREE_DOCS_PER_YEAR);
 };
@@ -29,7 +31,7 @@ export function newLedger(pkgOrQuota, activatedAt = new Date()) {
   return {
     yearStart: iso(start),
     yearEnd: iso(addMonths(start, 12)),
-    freeTotal: freeDocs(),
+    freeTotal: freeDocs(pkgOrQuota),
     freeUsed: 0,
     periodStart: iso(start),
     periodEnd: iso(periodEnd),
@@ -70,7 +72,7 @@ export function closePeriod(ledger, pkg) {
   if (newYear) {
     l.yearStart = iso(nextStart);
     l.yearEnd = iso(addMonths(nextStart, 12));
-    l.freeTotal = freeDocs(); l.freeUsed = 0;
+    l.freeTotal = freeDocs(pkg); l.freeUsed = 0;
     l.carry = 0; l.carryUsed = 0;
   } else {
     l.carry = Math.max(0, l.carry - l.carryUsed) + unused;
@@ -84,6 +86,18 @@ export function closePeriod(ledger, pkg) {
   l.firstPeriodShare = 1;
   return { ledger: l, overage, newYear, carried: newYear ? 0 : unused };
 }
+
+/** Adds documents to the customer's daily history: { 'YYYY-MM-DD': count }. Kept for 400 days. */
+export function logUsage(history, n, at = new Date()) {
+  if (!n) return history || {};
+  const d = new Date(at); const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const next = { ...(history || {}), [key]: ((history || {})[key] || 0) + n };
+  const days = Object.keys(next).sort();
+  days.slice(0, Math.max(0, days.length - 400)).forEach((k) => delete next[k]);
+  return next;
+}
+/** Documents sent between two days (inclusive, YYYY-MM-DD). */
+export const usageBetween = (u, from, to) => Object.entries(u?.usageHistory || {}).reduce((s, [d, n]) => (d >= from && d <= to ? s + n : s), 0);
 
 /** Numbers for the usage dashboard (CUS-01). */
 export function usageSummary(sub) {

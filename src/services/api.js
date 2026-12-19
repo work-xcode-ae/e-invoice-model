@@ -1,25 +1,23 @@
-// Mock API layer. Every function returns a Promise so it can be swapped for real
-// fetch() calls to your backend (e.g. ASP.NET / Node) without touching the pages.
-// Data is kept in localStorage for demo purposes only — never store real passwords client-side.
+// Accounts and the data behind the screens. With the API (LIVE) everything goes through services/live.js.
+// Without it (npm run demo) sample data is kept in localStorage — never store real passwords client-side.
 
-import { getPackage } from '../data/packages';
+import { getPackage, periodPrice } from '../data/packages';
+import { addAudit } from './audit';
+import { LIVE, fail, DB_EVENT } from './http';
+import * as live from './live';
+import { dayOf } from '../utils/day';
 
 export const USERS_KEY = 'mei_users';
 export const SESSION_KEY = 'mei_session';
 const MESSAGES_KEY = 'mei_messages';
 const REQUESTS_KEY = 'mei_requirements';
 
-/** Error with an English template + values, so the UI can translate it (see i18n/errText). */
-export const fail = (key, vars) => {
-  const err = new Error(key.replace(/\{(\w+)\}/g, (m, k) => (vars && vars[k] !== undefined ? vars[k] : m)));
-  err.key = key;
-  err.vars = vars;
-  return err;
-};
+export { fail, DB_EVENT, LIVE };
 
 export const delay = (ms = 600) => new Promise((r) => setTimeout(r, ms));
 
 export const read = (key, fallback) => {
+  if (LIVE) return live.read(key, fallback);
   try {
     const raw = localStorage.getItem(key);
     return raw ? JSON.parse(raw) : fallback;
@@ -27,8 +25,10 @@ export const read = (key, fallback) => {
     return fallback;
   }
 };
-export const DB_EVENT = 'mei-db-change';
+/** Next free number: one above the highest in the list, so a number is never used twice. */
+export const nextSerial = (list, prefix, first) => `${prefix}-${Math.max(first - 1, ...list.map((x) => Number(String(x.id).split('-').pop()) || 0)) + 1}`;
 export const write = (key, value) => {
+  if (LIVE) { live.write(key); return; }
   try {
     localStorage.setItem(key, JSON.stringify(value));
   } catch {
@@ -122,6 +122,7 @@ function withSecondFactor(session, { required, to, channel = 'Email' }) {
 
 /** Second step of sign-in. */
 export async function completeLogin(challengeId, code) {
+  if (LIVE) return live.verify(challengeId, code);
   await delay(300);
   const session = verifyOtp(challengeId, code);
   write(SESSION_KEY, session);
@@ -129,6 +130,7 @@ export async function completeLogin(challengeId, code) {
 }
 
 export async function login({ email, password, remember }) {
+  if (LIVE) return live.login({ email, password, remember });
   await delay();
   const em = String(email || '').trim().toLowerCase();
   // 1) Model staff (ADM-01): roles from the staff list; two-factor always.
@@ -137,7 +139,7 @@ export async function login({ email, password, remember }) {
   if (st) {
     if (st.password !== password) throw fail('Invalid email or password.');
     if (st.status !== 'Active') throw fail('Your user is deactivated. Ask your company owner to activate it.');
-    const session = { token: `staff-${st.id}`, staff: true, remember, user: { id: st.id, fullName: st.name, email: st.email, role: st.roles.includes('Manager') ? 'SuperAdmin' : 'Staff', staffRoles: st.roles } };
+    const session = { token: `staff-${st.id}`, staff: true, remember, user: { id: st.id, fullName: st.name, email: st.email, role: st.roles.includes('Super Admin') ? 'SuperAdmin' : 'Staff', staffRoles: st.roles } };
     return withSecondFactor(session, { required: true, to: st.email });
   }
   // 2) Partner users (PRT-07): two-factor always.
@@ -171,16 +173,62 @@ export async function login({ email, password, remember }) {
   return withSecondFactor(session, { required: !!user.twoFA && user.role !== 'SuperAdmin', to: user.email });
 }
 
+const RESET_KEY = 'mei_password_resets';
+/** Where an account lives: Model staff, a company owner or a team member. */
+async function findAccount(em) {
+  const { getStaff } = await import('./staff');
+  const st = getStaff().find((s) => s.email.toLowerCase() === em);
+  if (st) return { kind: 'staff', id: st.id };
+  const users = read(USERS_KEY, []);
+  const u = users.find((x) => x.email.toLowerCase() === em && x.role !== 'SuperAdmin');
+  if (u) return { kind: 'owner', id: u.id };
+  const o = users.find((x) => (x.teamUsers || []).some((m) => m.email?.toLowerCase() === em));
+  return o ? { kind: 'member', id: o.id, memberId: o.teamUsers.find((m) => m.email.toLowerCase() === em).id } : null;
+}
+
+/** Sends a link that works once, for one hour. The answer is the same whether the email exists or not. */
 export async function forgotPassword(email) {
+  if (LIVE) { await live.forgot(String(email).trim()); return { key: 'If {email} is registered, a reset link has been sent.', vars: { email } }; }
   await delay();
-  return { key: 'If {email} is registered, a reset link has been sent.', vars: { email } };
+  const em = String(email).trim().toLowerCase();
+  const acc = await findAccount(em);
+  const res = { key: 'If {email} is registered, a reset link has been sent.', vars: { email } };
+  if (!acc) return res;
+  const token = crypto.randomUUID().replace(/-/g, '');
+  write(RESET_KEY, { ...read(RESET_KEY, {}), [token]: { ...acc, email: em, expires: Date.now() + 3600000 } });
+  const link = `${window.location.origin}/reset-password?token=${token}`;
+  const { sendRaw } = await import('./messaging');
+  sendRaw({ to: { email: em }, subject: 'Reset your password', text: `Use this link within one hour to choose a new password: ${link}` });
+  return { ...res, demoLink: `/reset-password?token=${token}` }; // demo only: a real backend never returns the link
+}
+export const resetTokenValid = (token) => { if (LIVE) return !!token; const r = read(RESET_KEY, {})[token]; return !!r && r.expires > Date.now(); };
+export async function resetPassword(token, password, email = '') {
+  if (LIVE) { await live.reset(email, token, password); return; }
+  await delay(400);
+  const all = read(RESET_KEY, {});
+  const r = all[token];
+  if (!r || r.expires < Date.now()) throw fail('This link has expired or was already used. Ask for a new one.');
+  if (r.kind === 'staff') { const m = await import('./staff'); write(m.STAFF_KEY, m.getStaff().map((s) => (s.id === r.id ? { ...s, password } : s))); }
+  else if (r.kind === 'owner') updateUser(r.id, { password, mustChangePassword: false });
+  else updateUser(r.id, (u) => ({ teamUsers: u.teamUsers.map((m) => (m.id === r.memberId ? { ...m, password } : m)) }));
+  delete all[token];
+  write(RESET_KEY, all);
+  addAudit({ area: 'Accounts', action: 'Password reset', entity: r.email, before: null, after: null, actor: { name: r.email, kind: r.kind === 'staff' ? 'staff' : 'customer' } });
+}
+
+/** The signed-in person changes the password (also the temporary one at the first sign-in). */
+export async function changePassword(current, next) {
+  if (!LIVE) throw fail('Use “Forgot?” on the sign-in page to change the password of a sample account.');
+  await live.changePassword(current, next);
 }
 
 export function getSession() {
+  if (LIVE) return live.session();
   return read(SESSION_KEY, null);
 }
 
 export function logout() {
+  if (LIVE) { live.logout(); return; }
   try {
     localStorage.removeItem(SESSION_KEY);
   } catch {
@@ -193,6 +241,7 @@ export const getUserById = (id) => getUsers().find((u) => u.id === id) || null;
 
 /** Patch one user. `patch` can be an object or a function (user) => partial. */
 export function updateUser(userId, patch) {
+  if (LIVE) throw fail('This change is not available here.');
   const users = read(USERS_KEY, []);
   const idx = users.findIndex((u) => u.id === userId);
   if (idx === -1) throw fail('User not found.');
@@ -210,18 +259,30 @@ export function updateUser(userId, patch) {
 export const saveUsers = (users) => write(USERS_KEY, users);
 
 // ---------- Plan changes ----------
-/** Prorated price to upgrade now: (new − old monthly price) × months × remaining share of the period. */
+/**
+ * Price to upgrade now (BR-07): (new price − current price) × days left ÷ days in the cycle.
+ * Annual plans compare annual prices over the subscription year; monthly plans compare monthly prices over
+ * the calendar month. The cycle comes from the usage ledger, so it is right after every renewal.
+ */
 export function upgradeQuote(subscription, toPackageId) {
-  const from = getPackage(subscription.packageId);
+  const s = subscription;
+  const from = getPackage(s.packageId);
   const to = getPackage(toPackageId);
-  const start = new Date(subscription.startDate).getTime();
-  const end = new Date(subscription.endDate).getTime();
-  const remaining = Math.max(0, Math.min(1, (end - Date.now()) / (end - start)));
-  const amount = Math.max(0, Math.round((to.price - from.price) * subscription.months * remaining));
-  return { amount, remainingDays: Math.ceil((end - Date.now()) / 86400000), remainingShare: remaining };
+  const annual = Number(s.months) === 12;
+  const DAY = 86400000;
+  const start = new Date(annual ? s.ledger?.yearStart || s.startDate : s.ledger?.periodStart || s.startDate);
+  const end = new Date(annual ? s.ledger?.yearEnd || s.endDate : s.ledger?.periodEnd || s.endDate);
+  const monthly = !annual && s.ledger;
+  const cycleDays = monthly ? new Date(start.getFullYear(), start.getMonth() + 1, 0).getDate() : Math.max(1, Math.round((end - start) / DAY));
+  const remainingDays = Math.min(cycleDays, Math.max(0, Math.ceil((end - Date.now()) / DAY)));
+  const oldPrice = annual ? Number(s.priceAnnual ?? periodPrice(from, 12)) : Number(s.priceMonthly ?? from.price);
+  const newPrice = annual ? periodPrice(to, 12) : Number(to.price);
+  const share = remainingDays / cycleDays;
+  return { amount: Math.max(0, +((newPrice - oldPrice) * share).toFixed(2)), remainingDays, cycleDays, remainingShare: share };
 }
 
 export async function scheduleDowngrade(userId, toPackageId) {
+  if (LIVE) { await live.downgrade(toPackageId); return live.session().user; }
   await delay(500);
   const users = read(USERS_KEY, []);
   const user = users.find((u) => u.id === userId);
@@ -241,6 +302,7 @@ export async function scheduleDowngrade(userId, toPackageId) {
 }
 
 export async function cancelPendingChange(userId) {
+  if (LIVE) { await live.cancelDowngrade(); return live.session().user; }
   await delay(300);
   const users = read(USERS_KEY, []);
   const user = users.find((u) => u.id === userId);
@@ -273,7 +335,7 @@ function buildDemoActivity(seed, targetSent) {
     const d = new Date(); d.setDate(d.getDate() - (13 - i));
     const sent = Math.round((weights[i] / wSum) * targetSent);
     const failed = Math.round(sent * (0.01 + rnd() * 0.04));
-    days.push({ date: d.toISOString().slice(0, 10), sent, failed });
+    days.push({ date: dayOf(d), sent, failed });
   }
   const sent = days.reduce((a, d) => a + d.sent, 0);
   const failed = days.reduce((a, d) => a + d.failed, 0);
@@ -295,11 +357,19 @@ function buildDemoActivity(seed, targetSent) {
 
 // ---------- Company & users ----------
 export async function saveCompany(userId, company) {
+  if (LIVE) { await live.saveCompany(company); return live.session().user; }
   await delay();
-  return updateUser(userId, { company: { ...company, createdAt: new Date().toISOString() } });
+  const old = getUserById(userId)?.company || {};
+  const changed = Object.keys(company).filter((k) => String(company[k] ?? '') !== String(old[k] ?? ''));
+  if (changed.length) {
+    const only = (o) => Object.fromEntries(changed.map((k) => [k, o[k] ?? '']));
+    addAudit({ area: 'Customers', action: 'Company file changed', entity: company.name || old.name, before: only(old), after: only(company) });
+  }
+  return updateUser(userId, { company: { ...company, createdAt: old.createdAt || new Date().toISOString() } });
 }
 
 export async function addTeamUser(userId, member) {
+  if (LIVE) { const r = await live.addMember(member); return { ...live.session().user, _tempPassword: r.temporaryPassword }; }
   await delay(400);
   const users = read(USERS_KEY, []);
   const owner = users.find((u) => u.id === userId);
@@ -321,16 +391,19 @@ export async function addTeamUser(userId, member) {
 
 // ---------- Contact & requirements ----------
 export async function sendContactMessage(payload) {
+  if (LIVE) return { ticket: (await live.contact(payload)).number };
   await delay();
   const list = read(MESSAGES_KEY, []);
   const ticket = `MSG-${String(list.length + 1001)}`;
   list.push({ ...payload, ticket, createdAt: new Date().toISOString() });
   write(MESSAGES_KEY, list);
-  // Sales and Enterprise enquiries become CRM leads with their source (CRM-02).
-  if (/Sales|Enterprise/.test(payload.topic || '')) {
+  // Every form request becomes a CRM lead with its source (WEB-01, CRM-02), except from people who are already customers.
+  const em = String(payload.email || '').trim().toLowerCase();
+  const known = read(USERS_KEY, []).some((u) => u.email.toLowerCase() === em || (u.teamUsers || []).some((m) => m.email?.toLowerCase() === em));
+  if (!known) {
     try {
       const { createLead } = await import('./crm');
-      createLead({ name: payload.name, company: payload.company, email: payload.email, phone: payload.phone, source: /Enterprise/.test(payload.topic) ? 'Enterprise' : 'Website form', note: payload.message });
+      createLead({ name: payload.name, company: payload.company, email: payload.email, phone: payload.phone, source: /Enterprise/.test(payload.topic) ? 'Enterprise' : 'Website form', note: `${payload.topic}: ${payload.message}` });
     } catch { /* ignore */ }
   }
   // Also lands in the system admin's support inbox.
@@ -342,6 +415,10 @@ export async function sendContactMessage(payload) {
 }
 
 export async function submitRequirement(payload) {
+  if (LIVE) {
+    const r = await live.requirement({ companyName: payload.companyName, contactName: payload.contactName, email: payload.email, phone: payload.phone || null, emirate: payload.emirate, volume: payload.volumeLabel || payload.volume, needs: payload.methods, erp: payload.erp, notes: [payload.trn && `TRN ${payload.trn}`, `${payload.users} users`, payload.timeline, payload.notes].filter(Boolean).join(' · ') });
+    return { ref: r.number };
+  }
   await delay();
   const list = read(REQUESTS_KEY, []);
   const ref = `REQ-${String(list.length + 2001)}`;
@@ -362,6 +439,7 @@ export function getDemoActivity(seed, targetSent = 210) {
 
 /** Older accounts that bought a package before demo data existed get it filled in once. */
 export function ensureActivity(userId) {
+  if (LIVE) return null;
   const users = read(USERS_KEY, []);
   const user = users.find((u) => u.id === userId);
   if (!user || !user.subscription || user.activity) return null;
@@ -374,6 +452,7 @@ export const DEMO_PASSWORD = 'Demo@2026';
 
 /** Creates a fully filled demo account (company, team, payments, statistics) if it doesn't exist yet. */
 export function seedDemoAccount() {
+  if (LIVE) return;
   const users = read(USERS_KEY, []);
   if (users.some((u) => u.email === DEMO_EMAIL)) return;
   const pkg = getPackage('pro');

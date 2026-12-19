@@ -6,10 +6,11 @@ import { issueInvoice } from './modelDocs';
 import { createTask, completeTasksFor } from './tasks';
 import { createLead } from './crm';
 import { addAudit } from './audit';
+import { dayOf } from '../utils/day';
 
 const KEY = 'mei_ads';
 const iso = (d = new Date()) => new Date(d).toISOString();
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => dayOf();
 
 const DEMO = [
   { id: 'AD-101', advertiser: 'Gulf Accounting Software', contact: 'Sami Aziz', email: 'ads@gulfacc.ae', trn: '100555666700003', packageId: 'ad-month', placement: 'Home banner', title: 'Connect your ERP in one day', titleAr: 'اربط نظامك المحاسبي في يوم واحد', image: '', link: 'https://example.com', start: '2026-11-01', end: '2026-11-30', status: 'Approved', views: 1840, clicks: 62, invoiceId: null, createdAt: '2026-10-28T10:00:00.000Z' },
@@ -26,7 +27,7 @@ export async function submitAd(form) {
   if (!form.advertiser || !/^\S+@\S+\.\S+$/.test(form.email || '') || !pk) throw fail('Fill in the advertiser, a valid email and the ad package.');
   if (!form.start) throw fail('Choose a start date.');
   const end = new Date(form.start); end.setDate(end.getDate() + pk.days - 1);
-  const ad = { id: `AD-${String(getAds().length + 101)}`, ...form, placement: pk.placement, end: end.toISOString().slice(0, 10), status: 'Pending', views: 0, clicks: 0, invoiceId: null, createdAt: iso() };
+  const ad = { id: `AD-${String(getAds().length + 101)}`, ...form, placement: pk.placement, end: dayOf(end), status: 'Pending', views: 0, clicks: 0, invoiceId: null, createdAt: iso() };
   saveAds([ad, ...getAds()]);
   createTask({ type: 'ad-approval', ref: { kind: 'ad', id: ad.id, name: `${ad.id} · ${ad.advertiser}` } });
   createLead({ name: form.contact || form.advertiser, company: form.advertiser, email: form.email, phone: form.phone, source: 'Advertisement', note: `Ad request ${ad.id}` });

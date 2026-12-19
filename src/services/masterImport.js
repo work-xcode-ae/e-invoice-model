@@ -6,6 +6,7 @@ import { addLog } from './logs';
 import { notify } from './notifications';
 import { list, validateRecord } from './masterData';
 import { UNIT_CODES, TAX_CATEGORIES, taxRate, COUNTRIES, EMIRATES, CLASSIFICATION_LISTS } from '../data/ubl';
+import { dayOf } from '../utils/day';
 
 const uid = (p) => `${p}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
 const str = (v) => (v === undefined || v === null ? '' : String(v).trim());
@@ -229,7 +230,7 @@ export async function downloadWorkbook(user, collection, { withData = false } = 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, SHEET_NAME[collection]);
   XLSX.utils.book_append_sheet(wb, help, 'Help');
-  const stamp = new Date().toISOString().slice(0, 10);
+  const stamp = dayOf();
   XLSX.writeFile(wb, withData ? `MEI-${SHEET_NAME[collection].toLowerCase()}-${stamp}.xlsx` : `MEI-${SHEET_NAME[collection].toLowerCase()}-template.xlsx`);
 }
 

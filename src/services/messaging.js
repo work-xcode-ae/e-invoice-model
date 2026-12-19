@@ -6,6 +6,7 @@ import { getPlatform } from './platform';
 import { notify } from './notifications';
 
 const KEY = 'mei_outbox';
+const SENT_KEY = 'mei_outbox_sent'; // reminders already sent, so a job that runs every minute sends each one once
 
 const fill = (s, vars) => String(s || '').replace(/\{(\w+)\}/g, (m, k) => (vars?.[k] !== undefined ? vars[k] : m));
 
@@ -22,6 +23,12 @@ export function sendTemplate(templateKey, to, vars = {}, { level = 'info', link 
   const u = to.userId ? getUserById(to.userId) : null;
   const lang = to.lang || u?.lang || 'en';
   const text = { en: fill(tpl.en, vars), ar: fill(tpl.ar, vars) };
+  const dedupe = vars?.dedupe ? `${to.userId || to.email}:${templateKey}:${vars.dedupe}` : null;
+  if (dedupe) {
+    const sent = read(SENT_KEY, {});
+    if (sent[dedupe]) return null;
+    write(SENT_KEY, { ...sent, [dedupe]: new Date().toISOString() });
+  }
   const channels = [];
   if (p.channels.email) channels.push('Email');
   if (p.channels.whatsapp && (to.phone || u?.phone) && (u?.whatsappOptIn !== false)) channels.push('WhatsApp');

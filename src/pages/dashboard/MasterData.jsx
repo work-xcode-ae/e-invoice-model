@@ -3,7 +3,7 @@ import { Package, Users, Tags, Plus, Pencil, Trash2, Search, AlertCircle, Sparkl
 import { useAuth } from '../../context/AuthContext';
 import { useLang, errText } from '../../i18n/LanguageContext';
 import { deleteRecord, loadSampleMasterData, list } from '../../services/masterData';
-import { customerProblems } from '../../services/qvalia';
+import { customerProblems } from '../../services/accessPoint';
 import { formatMoney } from '../../data/packages';
 import { UNIT_CODES } from '../../data/ubl';
 import { CustomerForm, ItemForm, CategoryForm } from './MasterForms';

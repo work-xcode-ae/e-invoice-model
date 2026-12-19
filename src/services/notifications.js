@@ -1,6 +1,8 @@
 // In-system notifications.
 // - Stored notifications: events (payment, invoice failed, refund decision…), kept per user.
 // - Live alerts: computed from the current state (invoices left, renewal date…) so they are always accurate.
+import { LIVE } from './http';
+import * as live from './live';
 import { updateUser } from './api';
 import { usageSummary } from './usage';
 
@@ -8,6 +10,7 @@ const uid = () => Math.random().toString(36).slice(2, 10);
 
 /** level: 'info' | 'success' | 'warning' | 'danger'. key/vars = English template for translation. */
 export function notify(userId, { level = 'info', key, vars = {}, link = null, dedupe = null }) {
+  if (LIVE) return;
   try {
     updateUser(userId, (u) => {
       const list = u.notifications || [];
@@ -17,15 +20,16 @@ export function notify(userId, { level = 'info', key, vars = {}, link = null, de
   } catch { /* user removed */ }
 }
 
-export const markAllRead = (userId) =>
-  updateUser(userId, (u) => ({ notifications: (u.notifications || []).map((n) => ({ ...n, read: true })) }));
+export const markAllRead = (userId) => (LIVE ? live.readNotes() :
+  updateUser(userId, (u) => ({ notifications: (u.notifications || []).map((n) => ({ ...n, read: true })) })));
 
-export const clearNotifications = (userId) => updateUser(userId, { notifications: [] });
+export const clearNotifications = (userId) => (LIVE ? live.clearNotes() : updateUser(userId, { notifications: [] }));
 
 const daysBetween = (a, b) => Math.ceil((new Date(b) - new Date(a)) / 86400000);
 
 /** Alerts derived from the account stage and subscription right now. Most urgent first. */
 export function liveAlerts(user) {
+  if (LIVE) return user?.alerts || [];
   const s = user?.subscription;
   const out = [];
   const stage = user?.stage || (s ? 'Active' : 'Awaiting payment');
@@ -37,6 +41,8 @@ export function liveAlerts(user) {
     out.push({ id: 'locked', level: 'danger', key: 'Your package was refunded and is locked. You can view your history, but you cannot create new invoices.', action: null });
     return out;
   }
+  if (stage === 'Disconnected' || (['Active', 'Trial'].includes(stage) && user.linking && user.linking.status !== 'Linked')) out.push({ id: 'relink', level: 'danger', key: 'Your company is not linked to Model in EmaraTax. Link again to avoid an interruption of your service.', action: 'journey' });
+  if (stage === 'Cancelled') { out.push({ id: 'cancelled', level: 'info', key: 'Your subscription has ended. Choose a package to start again.', action: 'packages' }); return out; }
   if (stage === 'Suspended') out.push({ id: 'suspended', level: 'danger', key: 'Your account is suspended. Pay the open invoice to resume at once.', action: 'plan' });
   if (s.status === 'Past due') out.push({ id: 'grace', level: 'danger', key: 'Your renewal payment failed. Pay by {date} to avoid suspension. Sending continues meanwhile.', vars: { date: s.graceUntil }, dateVar: 'date', action: 'plan' });
   if (['Awaiting documents', 'Under review', 'Awaiting linking'].includes(stage)) out.push({ id: 'journey', level: 'info', key: 'Your account is not active yet: {stage}.', vars: { stage }, action: 'journey' });

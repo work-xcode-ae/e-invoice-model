@@ -1,9 +1,11 @@
 // Leads (CRM-01..CRM-06, BR-22): New → Qualified → Proposal → Won / Lost, with notes, follow-ups and
 // loss reasons from the settings. Every lead keeps its source. New leads go to Sales in turn and must be
 // contacted within one working day, or the manager is alerted.
-import { read, write, fail, delay, getUsers } from './api';
+import { LIVE } from './http';
+import * as live from './live';
+import { read, write, nextSerial, fail, delay, getUsers } from './api';
 import { addAudit } from './audit';
-import { createTask, completeTasksFor } from './tasks';
+import { createTask, completeTasksFor, moveOpenTasks } from './tasks';
 import { sendRaw } from './messaging';
 
 const KEY = 'mei_leads';
@@ -12,10 +14,12 @@ const iso = (d = new Date()) => new Date(d).toISOString();
 const who = () => { try { const s = JSON.parse(localStorage.getItem('mei_session')); return s?.partnerUser?.name || s?.user?.fullName || 'Website'; } catch { return 'Website'; } };
 
 export const LEAD_STAGES = ['New', 'Qualified', 'Proposal', 'Won', 'Lost'];
-export const LEAD_SOURCES = ['Website form', 'Partner', 'Existing Model client', 'Enterprise', 'Advertisement', 'Obligation tool', 'WhatsApp'];
+export const LEAD_SOURCES = ['Website form', 'Obligation tool', 'Become a partner form', 'Existing Model client', 'Enterprise', 'Manual entry'];
+/** Sources for filters and reports: the current ones, plus an older source only while leads still carry it. */
+export const leadSources = () => [...new Set([...LEAD_SOURCES, ...getLeads().map((l) => l.source).filter(Boolean)])];
 
 export const getLeads = () => read(KEY, []);
-export const getLead = (id) => getLeads().find((l) => l.id === id) || null;
+export const getLead = (id) => getLeads().find((l) => l.id === id || l.uid === id) || null;
 const saveLeads = (list) => write(KEY, list);
 const patchLead = (id, fn) => {
   const list = getLeads();
@@ -35,18 +39,19 @@ export function createLead({ name, company = '', email = '', phone = '', source,
     return patchLead(open.id, (l) => ({ ...l, notes: [...l.notes, { at: iso(), by: who(), text: `Contacted us again via ${source}. ${note}`.trim() }], tool: tool || l.tool }));
   }
   const lead = {
-    id: `LD-${String(list.length + 2001)}`, name: name || company || em || phone, company, email: em, phone, trn, tradeLicense,
+    id: nextSerial(list, 'LD', 2001), name: name || company || em || phone, company, email: em, phone, trn, tradeLicense,
     source, partnerId, sentBy, stage: 'New', assigneeId: null, value: Number(value) || 0, package: pkg,
     createdAt: iso(), contactedAt: null, notes: note ? [{ at: iso(), by: who(), text: note }] : [], followUps: [], lossReason: '', tool,
     invite: null, unsubscribed: false, history: [{ at: iso(), action: 'Created from {source}', vars: { source }, by: who() }],
   };
   saveLeads([lead, ...list]);
   // Round robin among Sales: the lead and its first-contact task go to the same person.
-  const tk = createTask({ type: source === 'Enterprise' ? 'enterprise-quote' : 'lead-contact', team: 'Sales', ref: { kind: 'lead', id: lead.id, name: lead.company || lead.name } });
+  const tk = createTask({ type: source === 'Enterprise' ? 'enterprise-quote' : 'lead-contact', team: 'Sales Agent', ref: { kind: 'lead', id: lead.id, name: lead.company || lead.name } });
   return patchLead(lead.id, (l) => ({ ...l, assigneeId: tk.assigneeId }));
 }
 
 export function setLeadStage(id, stage, { lossReason = '', note = '' } = {}) {
+  if (LIVE) return live.leadStage(id, stage, lossReason);
   if (stage === 'Lost' && !lossReason) throw fail('Choose a reason for the loss.');
   const before = getLead(id)?.stage;
   const l = patchLead(id, (x) => ({ ...x, stage, lossReason: stage === 'Lost' ? lossReason : x.lossReason, contactedAt: x.contactedAt || (stage !== 'New' ? iso() : null), closedAt: ['Won', 'Lost'].includes(stage) ? iso() : null, history: [...x.history, { at: iso(), action: 'Stage: {from} → {to}', vars: { from: before, to: stage }, note, by: who() }] }));
@@ -57,20 +62,25 @@ export function setLeadStage(id, stage, { lossReason = '', note = '' } = {}) {
 
 export function addLeadNote(id, text) {
   if (!text?.trim()) return null;
+  if (LIVE) return live.leadNote(id, text);
   return patchLead(id, (l) => ({ ...l, contactedAt: l.contactedAt || iso(), notes: [...l.notes, { at: iso(), by: who(), text }] }));
 }
 export function markContacted(id) {
+  if (LIVE) return live.leadNote(id, '', true);
   completeTasksFor(id, ['lead-contact']);
   return patchLead(id, (l) => ({ ...l, contactedAt: l.contactedAt || iso(), history: [...l.history, { at: iso(), action: 'First contact made', by: who() }] }));
 }
 export function addFollowUp(id, { dueAt, text }) {
   if (!dueAt) throw fail('Choose a date for the follow-up.');
+  if (LIVE) return live.leadFollowUp(id, { dueAt, text });
   return patchLead(id, (l) => ({ ...l, followUps: [...l.followUps, { id: `fu-${Date.now().toString(36)}`, dueAt, text, done: false }] }));
 }
-export const toggleFollowUp = (id, fuId) => patchLead(id, (l) => ({ ...l, followUps: l.followUps.map((f) => (f.id === fuId ? { ...f, done: !f.done } : f)) }));
+export const toggleFollowUp = (id, fuId) => (LIVE ? live.leadFollowUpDone(id, fuId, !getLead(id)?.followUps.find((f) => f.id === fuId)?.done) : patchLead(id, (l) => ({ ...l, followUps: l.followUps.map((f) => (f.id === fuId ? { ...f, done: !f.done } : f)) })));
 export function reassignLead(id, staffId) {
+  if (LIVE) return live.leadAssign(id, staffId);
   const before = getLead(id)?.assigneeId;
   addAudit({ area: 'CRM', action: 'Lead reassigned', entity: id, before, after: staffId });
+  moveOpenTasks(id, staffId, 'Lead reassigned');
   return patchLead(id, (l) => ({ ...l, assigneeId: staffId }));
 }
 
@@ -79,6 +89,7 @@ const token = () => Math.random().toString(36).slice(2, 10) + Math.random().toSt
 
 /** Prefilled registration link for a lead. Status: Sent → Opened → Registered. */
 export function sendInvite(id) {
+  if (LIVE) return live.leadInvite(id);
   const l = getLead(id);
   const tk = l.invite?.token || token();
   const link = `${window.location.origin}/register?invite=${tk}`;
@@ -139,7 +150,7 @@ export function unsubscribe(leadId) {
 // ---------- Reports ----------
 export function crmReport() {
   const leads = getLeads();
-  const bySource = Object.fromEntries(LEAD_SOURCES.map((s) => [s, leads.filter((l) => l.source === s)]));
+  const bySource = Object.fromEntries(leadSources().map((s) => [s, leads.filter((l) => l.source === s)]));
   return {
     total: leads.length,
     byStage: Object.fromEntries(LEAD_STAGES.map((s) => [s, leads.filter((l) => l.stage === s).length])),

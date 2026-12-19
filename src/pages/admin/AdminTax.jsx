@@ -1,6 +1,9 @@
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
 import { Percent, Receipt, Building2, Save, Undo2, CheckCircle2, AlertTriangle, History, Info, CalendarClock, X } from 'lucide-react';
-import { useLang } from '../../i18n/LanguageContext';
+import { useAuth } from '../../context/AuthContext';
+import { LIVE } from '../../services/http';
+import { useLang, errText } from '../../i18n/LanguageContext';
 import { useDbVersion } from '../../hooks/useDb';
 import { PageTitle } from './Admin';
 import { getTax, saveTax, validateTax, getTaxHistory, DEFAULT_TAX, splitVat, getPeriods, periodOn, upcomingPeriods, cancelPeriod, todayStr } from '../../services/tax';
@@ -33,12 +36,19 @@ export default function AdminTax() {
   const rate = f.registered ? Number(f.billingRate) || 0 : 0;
   const included = f.registered && f.pricesIncludeVat;
 
-  const submit = () => {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  const { staffCan } = useAuth();
+  const edit = staffCan('packages', 'act');
+  const cancel = async (id) => { setErr(null); try { await cancelPeriod(id); } catch (x) { setErr(x); } };
+  const submit = async () => {
     const e = validateTax(f);
     setErrs(e);
     if (Object.keys(e).length) return;
     if (rateChanged && !confirm) { setConfirm(true); return; }
-    const c = saveTax(f);
+    let c;
+    setBusy(true); setErr(null);
+    try { c = await saveTax(f); } catch (x) { setErr(x); return; } finally { setBusy(false); }
     setConfirm(false);
     setF({ ...getTax(), from: todayStr() });
     setDone(c.rateChanges.length && c.from > todayStr()
@@ -54,12 +64,13 @@ export default function AdminTax() {
         <button className="btn btn-outline btn-sm" onClick={() => { setF({ ...DEFAULT_TAX, sellerName: f.sellerName, sellerTrn: f.sellerTrn, sellerAddress: f.sellerAddress, from: f.from }); setConfirm(false); }}><Undo2 size={15} /> {t('UAE defaults (5%)')}</button>
       </PageTitle>
 
+      {err && <div className="alert error mb-2"><AlertTriangle size={18} /> {errText(t, err)}</div>}
       {done && <div className="alert success mb-2"><CheckCircle2 size={18} /> {done}</div>}
       {upcoming.map((p) => (
         <div key={p.id} className="alert info mb-2" style={{ alignItems: 'center' }}>
           <CalendarClock size={18} />
           <span style={{ flex: 1 }}>{t('Scheduled: from {date}, VAT on our sales is {b}% and the standard rate is {s}%.', { date: fmtDate(p.from, locale), b: p.registered ? p.billingRate : 0, s: p.standardRate })}</span>
-          <button className="btn btn-outline btn-sm" onClick={() => cancelPeriod(p.id)}><X size={15} /> {t('Cancel change')}</button>
+          <button className="btn btn-outline btn-sm" disabled={!edit} onClick={() => cancel(p.id)}><X size={15} /> {t('Cancel change')}</button>
         </div>
       ))}
 
@@ -120,12 +131,13 @@ export default function AdminTax() {
             </div>
           </div>
 
+          {LIVE ? <div className="card"><h3 className="h-icon"><Building2 size={18} /> {t('Our tax details')}</h3><p className="mb-1"><b>{f.sellerName}</b><br /><span dir="ltr">TRN {f.sellerTrn}</span><br />{f.sellerAddress}</p><Link to="/admin/settings?g=tax">{t('Change in Settings')} →</Link></div> : (
           <div className="card">
             <div className="card-head"><div><h3 className="h-icon"><Building2 size={18} /> {t('Our tax details')}</h3><small>{t('Printed on the tax invoices we issue for subscriptions.')}</small></div></div>
             <div className="field"><label>{t('Legal name *')}</label><input className="input" value={f.sellerName} onChange={set('sellerName')} />{errs.sellerName && <span className="field-error">{t(errs.sellerName)}</span>}</div>
             <div className="field"><label>{t('TRN')}{f.registered ? ' *' : ''}</label><input className="input" dir="ltr" inputMode="numeric" maxLength={15} value={f.sellerTrn} onChange={set('sellerTrn')} />{errs.sellerTrn && <span className="field-error">{t(errs.sellerTrn)}</span>}</div>
             <div className="field"><label>{t('Address')}</label><input className="input" value={f.sellerAddress} onChange={set('sellerAddress')} /></div>
-          </div>
+          </div>)}
         </div>
       </div>
 
@@ -156,7 +168,7 @@ export default function AdminTax() {
         )}
         <div className="flex gap-1">
           {(changed.length > 0 || confirm) && <button className="btn btn-outline btn-sm" onClick={() => { setF({ ...current, from: todayStr() }); setConfirm(false); setErrs({}); }}>{t('Discard')}</button>}
-          <button className="btn btn-primary btn-sm" disabled={!changed.length} onClick={submit}><Save size={15} /> {t(confirm ? (isFuture ? 'Yes, schedule VAT change' : 'Yes, save VAT change') : (rateChanged && isFuture ? 'Schedule' : 'Save'))}</button>
+          <button className="btn btn-primary btn-sm" disabled={!changed.length || busy || !edit} onClick={submit}><Save size={15} /> {t(confirm ? (isFuture ? 'Yes, schedule VAT change' : 'Yes, save VAT change') : (rateChanged && isFuture ? 'Schedule' : 'Save'))}</button>
         </div>
       </div>
 
@@ -179,7 +191,7 @@ export default function AdminTax() {
                     <td>{p.registered ? t(p.pricesIncludeVat ? 'Including VAT' : 'Excluding VAT') : '—'}</td>
                     <td dir="ltr">{p.standardRate}%</td>
                     <td><span className={`badge ${status === 'Current' ? 'green' : status === 'Upcoming' ? 'blue' : 'gray'}`}>{t(status)}</span></td>
-                    <td>{status === 'Upcoming' && <button className="link-btn text-danger" onClick={() => cancelPeriod(p.id)}>{t('Cancel change')}</button>}</td>
+                    <td>{status === 'Upcoming' && <button className="link-btn text-danger" disabled={!edit} onClick={() => cancel(p.id)}>{t('Cancel change')}</button>}</td>
                   </tr>
                 );
               })}
@@ -195,7 +207,7 @@ export default function AdminTax() {
             {history.map((h, i) => (
               <li key={i}>
                 <span className="act-dot t-activity" />
-                <div><b>{h.cancelled ? t('Scheduled change for {date} cancelled', { date: fmtDate(h.effective, locale) }) : h.changes.map((c) => `${t(c.field)}: ${fmtVal(t, c.from)} → ${fmtVal(t, c.to)}`).join(' · ')}</b><small>{t(h.by)}{h.effective && !h.cancelled ? ` · ${t('effective {date}', { date: fmtDate(h.effective, locale) })}` : ''}</small></div>
+                <div><b>{h.cancelled ? t('Scheduled change for {date} cancelled', { date: fmtDate(h.effective, locale) }) : h.text || h.changes.map((c) => `${t(c.field)}: ${fmtVal(t, c.from)} → ${fmtVal(t, c.to)}`).join(' · ')}</b><small>{t(h.by)}{h.effective && !h.cancelled ? ` · ${t('effective {date}', { date: fmtDate(h.effective, locale) })}` : ''}</small></div>
                 <time className="muted">{fmtDateTime(h.at, locale)}</time>
               </li>
             ))}

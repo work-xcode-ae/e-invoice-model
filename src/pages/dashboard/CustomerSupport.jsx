@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Plus, Send, X, LifeBuoy } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useLang, errText } from '../../i18n/LanguageContext';
 import { useDbVersion } from '../../hooks/useDb';
 import { getTickets, createTicket, replyTicket, TICKET_CATEGORIES, TICKET_PRIORITIES } from '../../services/support';
+import { LIVE } from '../../services/http';
+import * as live from '../../services/live';
 import { fmtDateTime, timeAgo } from '../../utils/format';
 
 const STATUS_CLS = { Open: 'orange', 'In progress': 'blue', 'Waiting for customer': 'purple', Resolved: 'green' };
@@ -18,18 +20,20 @@ export default function CustomerSupport() {
   const [openId, setOpenId] = useState(null);
   const [reply, setReply] = useState('');
   const [error, setError] = useState(null);
+  const [busy, setBusy] = useState(false);
   const mine = getTickets().filter((x) => x.userId === user.id);
   const tk = mine.find((x) => x.id === openId);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
 
-  const submit = (e) => {
-    e.preventDefault(); setError(null);
+  useEffect(() => { if (LIVE && openId) live.openTicket(openId); }, [openId]);
+  const submit = async (e) => {
+    e.preventDefault(); setError(null); setBusy(true);
     try {
-      const n = createTicket({ ...f, userId: user.id, company: user.company?.name || '', name: me.name, email: me.email });
+      const n = await createTicket({ ...f, userId: user.id, company: user.company?.name || '', name: me.name, email: me.email });
       setCreating(false); setF({ subject: '', category: 'Technical', priority: 'Normal', message: '' }); setOpenId(n.id);
-    } catch (err) { setError(err); }
+    } catch (err) { setError(err); } finally { setBusy(false); }
   };
-  const send = () => { setError(null); try { replyTicket(tk.id, { from: 'customer', name: me.name, text: reply }); setReply(''); } catch (err) { setError(err); } };
+  const send = async () => { setError(null); setBusy(true); try { await replyTicket(tk.id, { from: 'customer', name: me.name, text: reply }); setReply(''); } catch (err) { setError(err); } finally { setBusy(false); } };
 
   return (
     <div className="card">
@@ -48,7 +52,7 @@ export default function CustomerSupport() {
           </div>
           {error && <div className="alert error mb-1">{errText(t, error)}</div>}
           <div className="flex gap-1">
-            <button className="btn btn-primary btn-sm" type="submit"><Send size={15} /> {t('Send ticket')}</button>
+            <button className="btn btn-primary btn-sm" type="submit" disabled={busy}><Send size={15} /> {t('Send ticket')}</button>
             <button className="btn btn-outline btn-sm" type="button" onClick={() => setCreating(false)}>{t('Cancel')}</button>
           </div>
         </form>
@@ -64,7 +68,7 @@ export default function CustomerSupport() {
                 <td><span className={`badge ${STATUS_CLS[x.status] || 'gray'}`}>{t(`${x.status}|status`)}</span></td><td className="muted">{timeAgo(x.updatedAt || x.createdAt, t)}</td>
               </tr>
             ))}
-            {!mine.length && <tr><td colSpan="5" className="center muted" style={{ padding: 28 }}><LifeBuoy size={18} style={{ verticalAlign: 'middle' }} /> {t('No tickets yet.')}</td></tr>}
+            {!mine.length && <tr><td colSpan="5" className="center muted" style={{ padding: 28 }}>{t('No tickets yet.')}</td></tr>}
           </tbody>
         </table>
       </div>
@@ -77,7 +81,8 @@ export default function CustomerSupport() {
               <div className="flex items-center gap-1"><span className={`badge ${STATUS_CLS[tk.status] || 'gray'}`}>{t(`${tk.status}|status`)}</span><button className="ab-close" onClick={() => setOpenId(null)} aria-label={t('Close')}><X size={18} /></button></div>
             </div>
             <div className="ticket-msgs">
-              {tk.messages.map((m, i) => (
+              {LIVE && !tk.loaded && <p className="muted">{t('Loading…')}</p>}
+              {tk.messages.filter((m) => !m.hidden).map((m, i) => (
                 <div key={i} className={`ticket-msg ${m.from}`}><small>{m.from === 'support' ? t('MEI Support') : m.name} · {fmtDateTime(m.at, locale)}</small><p dir="auto">{m.text}</p></div>
               ))}
             </div>
@@ -85,7 +90,7 @@ export default function CustomerSupport() {
               <>
                 <div className="field"><label>{t('Reply')}</label><textarea className="input" rows="3" value={reply} onChange={(e) => setReply(e.target.value)} /></div>
                 {error && <div className="alert error mt-1">{errText(t, error)}</div>}
-                <button className="btn btn-primary btn-sm mt-1" disabled={!reply.trim()} onClick={send}><Send size={15} /> {t('Send')}</button>
+                <button className="btn btn-primary btn-sm mt-1" disabled={!reply.trim() || busy} onClick={send}><Send size={15} /> {t('Send')}</button>
               </>
             ) : <p className="muted">{t('This ticket is resolved. Open a new ticket if you need more help.')}</p>}
           </aside>

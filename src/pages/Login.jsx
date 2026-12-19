@@ -2,17 +2,18 @@ import { useState, useEffect } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Mail, Lock, Eye, EyeOff, Loader2, AlertCircle, CheckCircle2, PlayCircle, ShieldCheck, Handshake, KeyRound, ArrowLeft } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { forgotPassword, seedDemoAccount, DEMO_EMAIL, DEMO_PASSWORD } from '../services/api';
+import { forgotPassword, seedDemoAccount, DEMO_EMAIL, DEMO_PASSWORD, LIVE } from '../services/api';
 import { ADMIN_EMAIL, ADMIN_PASSWORD } from '../services/admin';
 import { seedAll } from '../services/seed';
 import AuthSide from './AuthSide';
-import { SsoButtons } from './Register';
+import { partnersOn } from '../services/platform';
 import { useLang, errText } from '../i18n/LanguageContext';
 
 const destFor = (s, from, cart) => {
+  if (s.mustChangePassword) return '/change-password';
   const r = s.user.role;
   if (r === 'Partner') return '/partner';
-  if (r === 'SuperAdmin' || r === 'Staff') return s.user.staffRoles?.length === 1 && s.user.staffRoles[0] === 'Owner' ? '/admin/owner' : (s.user.staffRoles?.includes('Manager') || r === 'SuperAdmin' ? '/admin' : '/admin/tasks');
+  if (r === 'SuperAdmin' || r === 'Staff') return '/admin';
   return from || (cart ? '/cart' : '/dashboard');
 };
 
@@ -66,8 +67,7 @@ export default function Login() {
   const onForgot = async () => {
     setError('');
     if (!/^\S+@\S+\.\S+$/.test(form.email)) { setError('Enter your email above, then click “Forgot?”.'); return; }
-    const res = await forgotPassword(form.email);
-    setInfo(res);
+    try { setInfo(await forgotPassword(form.email)); } catch (err) { setError(err); }
   };
 
   if (challenge) {
@@ -78,12 +78,13 @@ export default function Login() {
           <div className="auth-card">
             <h1>{t('Enter your code')}</h1>
             <p className="muted">{t('We sent a 6-digit code by {channel} to {to}.', { channel: t(challenge.channel), to: challenge.to })}</p>
-            <div className="demo-code mb-2">{t('Demo: your code is {code}', { code: challenge.demoCode })}</div>
+            {challenge.demoCode && <div className="demo-code mb-2">{t('Demo: your code is {code}', { code: challenge.demoCode })}</div>}
             {error && <div className="alert error mb-2"><AlertCircle size={18} /> {errText(t, error)}</div>}
             <form onSubmit={onVerify} className="grid" style={{ gap: 14 }}>
               <div className="input-wrap"><KeyRound size={18} /><input className="input otp-input" dir="ltr" inputMode="numeric" autoFocus maxLength="6" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))} /></div>
               <button className="btn btn-primary btn-block btn-lg" disabled={loading || code.length !== 6}>{loading ? <Loader2 size={18} className="spin" /> : t('Verify and sign in')}</button>
             </form>
+            {LIVE && <button className="link-btn mt-2" style={{ marginInlineEnd: 12 }} disabled={loading} onClick={onSubmit}>{t('Send a new code')}</button>}
             <button className="link-btn mt-2" onClick={() => { setChallenge(null); setError(''); }}><ArrowLeft size={14} className="flip-rtl" /> {t('Back')}</button>
           </div>
         </main>
@@ -97,14 +98,14 @@ export default function Login() {
       <main className="auth-main">
         <div className="auth-card">
           <h1>{t('Sign in')}</h1>
-          <p className="muted">{t('Customers, partners and Model staff sign in here.')}</p>
+          <p className="muted">{t(partnersOn() ? 'Customers, partners and Model staff sign in here.' : 'Customers and Model staff sign in here.')}</p>
           <div className="tabs">
             <Link to="/login" className="on">{t('Login')}</Link>
             <Link to="/register" state={location.state}>{t('Register')}</Link>
           </div>
 
           {error && <div className="alert error mb-2"><AlertCircle size={18} /> {errText(t, error)}</div>}
-          {info && <div className="alert success mb-2"><CheckCircle2 size={18} /> {t(info.key, info.vars)}</div>}
+          {info && <div className="alert success mb-2"><CheckCircle2 size={18} /> <span>{t(info.key, info.vars)}{info.demoLink && <> <Link to={info.demoLink}>{t('Demo: open the reset link')}</Link></>}</span></div>}
 
           <form onSubmit={onSubmit} noValidate className="grid" style={{ gap: 16 }}>
             <div className="field">
@@ -127,20 +128,17 @@ export default function Login() {
             <button className="btn btn-primary btn-block btn-lg" disabled={loading}>{loading ? <><Loader2 size={18} className="spin" /> {t('Signing in…')}</> : t('Login')}</button>
           </form>
 
-          <div className="divider">{t('or continue with')}</div>
-          <SsoButtons onPick={(name) => setInfo({ key: 'Single sign-on with {name} is connected in production. Use the demo accounts below.', vars: { name } })} />
-
-          <div className="demo-row mt-2">
+          {!LIVE && <><div className="demo-row mt-2">
             <button type="button" className="demo-login" onClick={() => loginAs(DEMO_EMAIL, DEMO_PASSWORD)} disabled={loading}>
               <PlayCircle size={22} /><span><strong>{t('Customer demo')}</strong><small>{t('ABC Trading: active Pro plan, usage and Model invoices.')}</small></span>
             </button>
             <button type="button" className="demo-login demo-admin" onClick={() => loginAs(ADMIN_EMAIL, ADMIN_PASSWORD)} disabled={loading}>
-              <ShieldCheck size={22} /><span><strong>{t('Model manager demo')}</strong><small>{t('Tasks, customers, billing, partners, CRM and settings.')}</small></span>
+              <ShieldCheck size={22} /><span><strong>{t('Super Admin demo')}</strong><small>{t('Tasks, customers, billing, CRM and settings.')}</small></span>
             </button>
           </div>
           <div className="demo-roles">
             <span>{t('Model staff:')}</span>
-            {[['cs@modelfc.ae', 'Customer Service'], ['it@modelfc.ae', 'IT'], ['sales@modelfc.ae', 'Sales'], ['owner@modelfc.ae', 'Owner']].map(([em, r]) => (
+            {[['manager@modelfc.ae', 'Admin|staff'], ['finance@modelfc.ae', 'Finance'], ['support@modelfc.ae', 'Support'], ['sales@modelfc.ae', 'Sales Agent'], ['it@modelfc.ae', 'IT']].map(([em, r]) => (
               <button key={em} type="button" className="chip" onClick={() => loginAs(em, 'Demo@2026')} disabled={loading}>{t(r)}</button>
             ))}
           </div>
@@ -150,10 +148,11 @@ export default function Login() {
               <button key={em} type="button" className="chip" onClick={() => loginAs(em, 'Demo@2026')} disabled={loading}>{t(r)}</button>
             ))}
           </div>
-          <div className="demo-roles">
+          {partnersOn() && <div className="demo-roles">
             <span><Handshake size={14} /> {t('Partner:')}</span>
             <button type="button" className="chip" onClick={() => loginAs('partner@almizan.ae', 'Demo@2026')} disabled={loading}>Al Mizan Accounting</button>
-          </div>
+          </div>}
+          </>}
           <p className="center mt-3 muted">{t('Don’t have an account?')} <Link to="/register" state={location.state}>{t('Register')}</Link> · <Link to="/partners">{t('Become a partner')}</Link></p>
         </div>
       </main>

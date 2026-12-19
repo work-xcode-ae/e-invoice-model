@@ -24,3 +24,7 @@ export const STATUS_BADGE = {
   Success: 'green', Failed: 'red', Cancelled: 'gray', Pending: 'orange', Rejected: 'red', Refunded: 'gray',
   Approved: 'blue', Active: 'green', Inactive: 'gray', Expired: 'red', 'Refunded (Locked)': 'red', 'No package': 'gray', Paid: 'green',
 };
+
+/** Text of an invoice line: { key, vars } from the sample data, or ready English and Arabic text from the API. */
+export const lineText = (t, l, lang) => (l.descAr !== undefined ? (lang === 'ar' && l.descAr) || l.desc
+  : typeof l.desc === 'string' ? t(l.desc) : t(l.desc.key, { ...(l.desc.vars || {}), name: t(l.desc.vars?.name), period: t(l.desc.vars?.period), type: t(l.desc.vars?.type) }));

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { NavLink, Outlet, Navigate, Link, useNavigate } from 'react-router-dom';
+import { NavLink, Outlet, Navigate, Link, useNavigate, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard, FileText, Package, Building2, Users, ListOrdered, RotateCcw, ScrollText, Settings,
   Send, Clock, Loader, XCircle, Search, X, Power, History, Server, AlertOctagon, UserCog, Gauge, Plug,
@@ -10,6 +10,9 @@ import { getTasks, staffNotes, markStaffNotesRead } from '../../services/tasks';
 import { getOrders } from '../../services/billing';
 import { ticketStats } from '../../services/support';
 import { useAuth } from '../../context/AuthContext';
+import { useTabInView } from '../../hooks/useTabInView';
+import { LIVE } from '../../services/http';
+import * as live from '../../services/live';
 import { useLang } from '../../i18n/LanguageContext';
 import { useDbVersion } from '../../hooks/useDb';
 import { stats, last24h, companies, allInvoices, customers, setCompanyActive, setTeamUserStatus } from '../../services/admin';
@@ -22,28 +25,28 @@ import { getUserById } from '../../services/api';
 
 const NAV_GROUPS = [
   { label: 'Overview', items: [
-    { to: '/admin', end: true, icon: LayoutDashboard, label: 'Business overview', perm: 'reports', lv: ['full'] },
-    { to: '/admin/owner', icon: Gauge, label: 'Owner dashboard', perm: 'owner' },
+    { to: '/admin', end: true, icon: LayoutDashboard, label: 'Business overview', perm: 'profit', need: 'act' },
+    { to: '/admin/dashboard', icon: Gauge, label: 'Admin dashboard', perm: 'reports', need: 'act' },
     { to: '/admin/tasks', icon: ListChecks, label: 'Tasks', count: 'tasks' },
   ] },
   { label: 'Customers', items: [
-    { to: '/admin/onboarding', icon: Route, label: 'Customers and onboarding', perm: 'documents' },
-    { to: '/admin/companies', icon: Building2, label: 'Companies', perm: 'documents' },
-    { to: '/admin/users', icon: Users, label: 'Customer users', perm: 'documents' },
+    { to: '/admin/onboarding', icon: Route, label: 'Customers and onboarding', perm: 'documents|linking' },
+    { to: '/admin/companies', icon: Building2, label: 'Companies', perm: 'documents|bank|linking' },
+    { to: '/admin/users', icon: Users, label: 'Customer users', perm: 'assign', need: 'act' },
     { to: '/admin/support', icon: LifeBuoy, label: 'Support tickets', count: 'support', perm: 'tickets' },
-    { to: '/admin/notifications', icon: Megaphone, label: 'Notifications', perm: 'tickets', lv: ['full'] },
+    { to: '/admin/notifications', icon: Megaphone, label: 'Notifications', perm: 'assign', need: 'act' },
     { to: '/admin/refunds', icon: RotateCcw, label: 'Refund requests', count: 'refunds', perm: 'refunds' },
   ] },
-  { label: 'Sales and partners', items: [
+  { label: LIVE ? 'Sales' : 'Sales and partners', items: [
     { to: '/admin/crm', icon: Target, label: 'Leads', perm: 'leads' },
-    { to: '/admin/partners', icon: Handshake, label: 'Partners', perm: 'partners' },
+    { to: '/admin/partners', icon: Handshake, label: 'Partners', perm: 'partners', partner: true },
   ] },
   { label: 'Finance', items: [
-    { to: '/admin/billing', icon: Receipt, label: 'Billing', count: 'bank', perm: 'bank' },
-    { to: '/admin/packages', icon: Package, label: 'Packages', perm: 'packages' },
-    { to: '/admin/sales', icon: TrendingUp, label: 'Sales & profit', perm: 'reports', lv: ['full'] },
+    { to: '/admin/billing', icon: Receipt, label: 'Billing', count: 'bank', perm: 'bank', need: 'act' },
+    { to: '/admin/packages', icon: Package, label: 'Packages', perm: 'packages', need: 'act' },
+    { to: '/admin/sales', icon: TrendingUp, label: 'Sales & profit', perm: 'profit', need: 'act' },
     { to: '/admin/finance', icon: BarChart3, label: 'Finance reports', perm: 'reports' },
-    { to: '/admin/reports', icon: ScrollText, label: 'Reports', perm: 'reports', lv: ['full'] },
+    { to: '/admin/reports', icon: ScrollText, label: 'Reports', perm: 'profit', need: 'act' },
   ] },
   { label: 'Technical', items: [
     { to: '/admin/integrations', icon: Plug, label: 'Integrations', perm: 'integrations' },
@@ -53,28 +56,30 @@ const NAV_GROUPS = [
     { to: '/admin/logs', icon: ScrollText, label: 'Logs', perm: 'integrations' },
   ] },
   { label: 'System', items: [
-    { to: '/admin/content', icon: Globe, label: 'Website content', perm: 'settings', lv: ['full'] },
+    { to: '/admin/content', icon: Globe, label: 'Website content', perm: 'settings', need: 'act' },
     { to: '/admin/settings', icon: Settings, label: 'Settings', perm: 'settings' },
     { to: '/admin/staff', icon: UserCog, label: 'Staff and roles', perm: 'staff' },
-    { to: '/admin/tax', icon: Percent, label: 'Tax & VAT', perm: 'settings', lv: ['full'] },
+    { to: '/admin/tax', icon: Percent, label: 'Tax & VAT', perm: 'packages|bank' },
     { to: '/admin/audit', icon: History, label: 'Audit log', perm: 'audit' },
   ] },
 ];
 
 export function AdminLayout() {
-  const { isAuthenticated, isAdmin, staffLevel, user, staffRoles, logout } = useAuth();
+  const { isAuthenticated, isAdmin, staffCan, user, staffRoles, logout } = useAuth();
   const { t } = useLang();
   const navigate = useNavigate();
+  const { pathname } = useLocation();
   useDbVersion();
+  useTabInView('.admin-mobile-nav a.on', pathname);
   if (!isAuthenticated) return <Navigate to="/login" replace state={{ from: '/admin' }} />;
   if (!isAdmin) return <Navigate to="/dashboard" replace />;
   const phase2 = feature('customerInvoicing');
-  const allowed = (i) => (!i.phase2 || phase2) && (!i.perm || (staffLevel(i.perm) && (!i.lv || i.lv.includes(staffLevel(i.perm)))));
+  const allowed = (i) => (!i.phase2 || phase2) && (!i.partner || feature('partnerProgram')) && (!i.perm || staffCan(i.perm, i.need));
   const groups = NAV_GROUPS.map((g) => ({ ...g, items: g.items.filter(allowed) })).filter((g) => g.items.length);
   const NAV = groups.flatMap((g) => g.items);
   const tasks = getTasks();
   const counts = {
-    refunds: allRefunds().filter((r) => r.status === 'Pending').length,
+    refunds: allRefunds().filter((r) => r.status === (staffCan('refunds', 'execute') && !staffCan('refunds', 'approve') ? 'Approved' : 'Pending')).length,
     support: ticketStats().unanswered,
     queue: stats().queued + stats().retrying + stats().processing,
     tasks: tasks.filter((x) => x.assigneeId === user.id && x.status !== 'Done').length,
@@ -252,7 +257,7 @@ export function AdminUsers() {
   const { t } = useLang();
   const v = useDbVersion();
   const [q, setQ] = useState('');
-  const rows = useMemo(() => customers().flatMap((u) => [
+  const rows = LIVE ? live.customerUsers().map((u) => ({ key: u.id, memberId: u.id, name: u.fullName, email: u.email, role: u.role, status: u.status, company: u.company || '—' })) : useMemo(() => customers().flatMap((u) => [ // eslint-disable-line react-hooks/rules-of-hooks
     { key: u.id, ownerId: u.id, name: u.fullName, email: u.email, role: 'Owner', status: u.disabled ? 'Inactive' : 'Active', company: u.company?.name || '—', owner: true },
     ...(u.teamUsers || []).map((m) => ({ key: m.id, ownerId: u.id, memberId: m.id, name: m.name, email: m.email, role: m.role, status: m.status, company: u.company?.name || '—' })),
   ]), [v]);

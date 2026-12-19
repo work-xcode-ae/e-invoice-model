@@ -149,3 +149,6 @@
 @media (max-width: 1280px) { .nav-links a { padding: 8px 7px; font-size: 13.5px; } .nav-inner { gap: 18px; } }
 .nav-actions a, .nav-actions button, .nav-link-btn, .nav-cta { white-space: nowrap; }
 .text-success { color: #16a34a; }
+
+/* An error that no form shows */
+.toast { position: fixed; inset-block-end: 20px; inset-inline-end: 20px; z-index: 2000; max-width: min(460px, calc(100vw - 40px)); box-shadow: 0 12px 32px rgba(15, 23, 42, .18); }

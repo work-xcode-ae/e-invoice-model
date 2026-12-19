@@ -3,16 +3,26 @@ import { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Save, Plus, Trash2, CheckCircle2, Ban, Eye, Power, AlertTriangle } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { LIVE } from '../../services/http';
+import * as live from '../../services/live';
 import { useLang, errText } from '../../i18n/LanguageContext';
 import { useDbVersion } from '../../hooks/useDb';
 import { PageTitle } from '../admin/Admin';
-import { getPlatform, setPlatform, scheduleChange } from '../../services/platform';
+import { getPlatform, setPlatform, scheduleChange, partnersOn } from '../../services/platform';
 import { getAds, approveAd, rejectAd, stopAd } from '../../services/ads';
 import { formatMoney } from '../../data/packages';
 import { fmtDate } from '../../utils/format';
+import { dayOf } from '../../utils/day';
 
-const TABS = [['pages', 'Pages and SEO'], ['home', 'Figures and labels'], ['faq', 'FAQ'], ['news', 'News'], ['ticker', 'News ticker'], ['video', 'Video'], ['ads', 'Advertising'], ['policies', 'Terms and policies']];
+const TABS = [['pages', 'Pages and SEO'], ['home', 'Figures and labels'], ['contact', 'Contact details'], ['faq', 'FAQ'], ['news', 'News'], ['ticker', 'News ticker'], ['video', 'Video'], ['ads', 'Advertising'], ['policies', 'Terms and policies']];
 const PAGE_NAMES = { home: 'Home', howItWorks: 'How it works', packages: 'Packages', partner: 'Become a partner', faq: 'FAQ', news: 'News', contact: 'Contact', check: 'Are you obligated?', requirements: 'Requirements' };
+
+/** Saves and shows the reason when the server does not accept it. */
+function useSave() {
+  const { t } = useLang();
+  const [err, setErr] = useState(null);
+  return [async (fn) => { setErr(null); try { await fn(); } catch (e) { setErr(e); } }, err ? <div className="alert error mt-1">{errText(t, err)}</div> : null];
+}
 
 const Saved = ({ on }) => { const { t } = useLang(); return on ? <span className="badge green"><CheckCircle2 size={12} /> {t('Saved — live now')}</span> : null; };
 
@@ -21,17 +31,19 @@ export function AdminContent() {
   useDbVersion();
   const [params, setParams] = useSearchParams();
   const tab = params.get('tab') || 'pages';
+  if (LIVE && !live.ok('admin/settings')) return <><PageTitle title="Website content" /><p className="muted">{t('Loading…')}</p></>; // the forms start from the saved texts
   return (
     <>
-      <PageTitle title="Website content" sub="Edit texts, images, SEO, news, ads and policies. Changes appear on the site at once, without a release." />
-      <div className="subtabs mb-2">{TABS.map(([k, l]) => <button key={k} className={tab === k ? 'on' : ''} onClick={() => setParams({ tab: k })}>{t(l)}</button>)}</div>
+      <PageTitle title="Website content" sub="Edit texts, images, SEO, news and policies. Changes appear on the site at once, without a release." />
+      <div className="subtabs mb-2">{TABS.filter(([k]) => k !== 'ads' || getPlatform().features.ads).map(([k, l]) => <button key={k} className={tab === k ? 'on' : ''} onClick={() => setParams({ tab: k })}>{t(l)}</button>)}</div>
       {tab === 'pages' && <Pages />}
       {tab === 'home' && <HomeFigures />}
+      {tab === 'contact' && <ContactDetails />}
       {tab === 'faq' && <ListEditor path="content.faqs" fields={[['qEn', 'Question (English)'], ['qAr', 'Question (Arabic)', 'rtl'], ['aEn', 'Answer (English)', null, true], ['aAr', 'Answer (Arabic)', 'rtl', true]]} blank={{ qEn: '', qAr: '', aEn: '', aAr: '' }} />}
-      {tab === 'news' && <ListEditor path="news" fields={[['date', 'Date', 'ltr', false, 'date'], ['published', 'Published', null, false, 'checkbox'], ['titleEn', 'Title (English)'], ['titleAr', 'Title (Arabic)', 'rtl'], ['bodyEn', 'Text (English)', null, true], ['bodyAr', 'Text (Arabic)', 'rtl', true], ['image', 'Image URL', 'ltr']]} blank={{ id: '', date: new Date().toISOString().slice(0, 10), titleEn: '', titleAr: '', bodyEn: '', bodyAr: '', image: '', published: false }} />}
-      {tab === 'ticker' && <ListEditor path="ticker" fields={[['textEn', 'Text (English)'], ['textAr', 'Text (Arabic)', 'rtl'], ['link', 'Link', 'ltr'], ['order', 'Order', 'ltr', false, 'number'], ['start', 'Start', 'ltr', false, 'date'], ['end', 'End', 'ltr', false, 'date'], ['visible', 'Visible', null, false, 'checkbox']]} blank={{ id: '', textEn: '', textAr: '', link: '/', order: 9, start: new Date().toISOString().slice(0, 10), end: '', visible: true }} feature="newsTicker" />}
+      {tab === 'news' && <ListEditor path="news" fields={[['date', 'Date', 'ltr', false, 'date'], ['published', 'Published', null, false, 'checkbox'], ['titleEn', 'Title (English)'], ['titleAr', 'Title (Arabic)', 'rtl'], ['bodyEn', 'Text (English)', null, true], ['bodyAr', 'Text (Arabic)', 'rtl', true], ['image', 'Image URL', 'ltr']]} blank={{ id: '', date: dayOf(), titleEn: '', titleAr: '', bodyEn: '', bodyAr: '', image: '', published: false }} />}
+      {tab === 'ticker' && <ListEditor path="ticker" fields={[['textEn', 'Text (English)'], ['textAr', 'Text (Arabic)', 'rtl'], ['link', 'Link', 'ltr'], ['order', 'Order', 'ltr', false, 'number'], ['start', 'Start', 'ltr', false, 'date'], ['end', 'End', 'ltr', false, 'date'], ['visible', 'Visible', null, false, 'checkbox']]} blank={{ id: '', textEn: '', textAr: '', link: '/', order: 9, start: dayOf(), end: '', visible: true }} feature="newsTicker" />}
       {tab === 'video' && <Video />}
-      {tab === 'ads' && <Ads />}
+      {tab === 'ads' && getPlatform().features.ads && <Ads />}
       {tab === 'policies' && <Policies />}
     </>
   );
@@ -39,6 +51,7 @@ export function AdminContent() {
 
 function Pages() {
   const { t } = useLang();
+  const [save, SaveError] = useSave();
   const pages = getPlatform().content.pages;
   const [key, setKey] = useState('home');
   const [d, setD] = useState(pages.home);
@@ -53,17 +66,37 @@ function Pages() {
         {F('titleEn', 'Title (English)')}{F('titleAr', 'Title (Arabic)', 'rtl')}
         {F('subtitleEn', 'Subtitle (English)', null, true)}{F('subtitleAr', 'Subtitle (Arabic)', 'rtl', true)}
         {F('heroImage', 'Hero image URL', 'ltr')}
-        <div className="field">{d.heroImage && <img src={d.heroImage} alt="" style={{ maxHeight: 80, borderRadius: 8 }} />}<label className="btn btn-outline btn-sm" style={{ width: 'fit-content' }}>{t('Upload image')}<input type="file" hidden accept="image/*" onChange={(e) => { const f = e.target.files[0]; if (!f) return; const r = new FileReader(); r.onload = () => setD({ ...d, heroImage: r.result }); r.readAsDataURL(f); }} /></label></div>
+        <div className="field">{d.heroImage && <img src={d.heroImage} alt="" style={{ maxHeight: 80, borderRadius: 8 }} />}<label className="btn btn-outline btn-sm" style={{ width: 'fit-content' }}>{t('Upload image')}<input type="file" hidden accept="image/*" onChange={(e) => { const f = e.target.files[0]; if (!f) return; if (LIVE) { save(async () => { const url = await live.media(f); setD((x) => ({ ...x, heroImage: url })); }); return; } const r = new FileReader(); r.onload = () => setD({ ...d, heroImage: r.result }); r.readAsDataURL(f); }} /></label></div>
         {F('seoTitleEn', 'SEO title (English)')}{F('seoTitleAr', 'SEO title (Arabic)', 'rtl')}
         {F('seoDescEn', 'SEO description (English)', null, true)}{F('seoDescAr', 'SEO description (Arabic)', 'rtl', true)}
       </div>
-      <div className="flex gap-1 items-center mt-2"><button className="btn btn-primary" onClick={() => { setPlatform(`content.pages.${key}`, d, { area: 'Website' }); setOk(true); }}><Save size={15} /> {t('Save')}</button><Saved on={ok} /></div>
+      <div className="flex gap-1 items-center mt-2"><button className="btn btn-primary" onClick={() => save(async () => { await setPlatform(`content.pages.${key}`, d, { area: 'Website' }); setOk(true); })}><Save size={15} /> {t('Save')}</button><Saved on={ok} /></div>
+      {SaveError}
+    </div>
+  );
+}
+
+/** Shown on the contact page and in the footer. An empty value is hidden. */
+function ContactDetails() {
+  const { t } = useLang();
+  const [save, SaveError] = useSave();
+  const [d, setD] = useState(getPlatform().content.contact || {});
+  const [ok, setOk] = useState(false);
+  const FIELDS = [['email', 'Email', 'ltr'], ['phone', 'Phone', 'ltr'], ['website', 'Website', 'ltr'], ['certificates', 'Certificates in the footer', 'ltr'], ['addressEn', 'Address (English)'], ['addressAr', 'Address (Arabic)', 'rtl'], ['hoursEn', 'Working hours (English)'], ['hoursAr', 'Working hours (Arabic)', 'rtl']];
+  return (
+    <div className="card">
+      <h3>{t('Contact details')}</h3>
+      <p className="muted">{t('Shown on the contact page and in the footer. An empty value is hidden.')}</p>
+      <div className="form-grid">{FIELDS.map(([k, l, dir]) => <div className="field" key={k}><label htmlFor={`cd-${k}`}>{t(l)}</label><input id={`cd-${k}`} className="input" dir={dir} value={d[k] || ''} onChange={(e) => { setOk(false); setD({ ...d, [k]: e.target.value }); }} /></div>)}</div>
+      <div className="flex gap-1 items-center mt-2"><button className="btn btn-primary" onClick={() => save(async () => { await setPlatform('content.contact', d, { area: 'Website' }); setOk(true); })}><Save size={15} /> {t('Save')}</button><Saved on={ok} /></div>
+      {SaveError}
     </div>
   );
 }
 
 function HomeFigures() {
   const { t } = useLang();
+  const [save, SaveError] = useSave();
   const c = getPlatform().content;
   const [stats, setStats] = useState(c.stats);
   const [lab, setLab] = useState({ en: c.accreditedLabelEn, ar: c.accreditedLabelAr });
@@ -77,7 +110,8 @@ function HomeFigures() {
         <tbody>{stats.map((s, i) => <tr key={i}>{['value', 'suffix', 'labelEn', 'labelAr', 'subEn', 'subAr'].map((k) => <td key={k}><input className="input input-sm" dir={k.endsWith('Ar') ? 'rtl' : k === 'value' || k === 'suffix' ? 'ltr' : undefined} value={s[k]} onChange={(e) => setS(i, k, e.target.value)} /></td>)}</tr>)}</tbody></table></div>
       <h3 className="mt-2">{t('“Accredited” label')}</h3>
       <div className="form-grid"><div className="field"><label>{t('English')}</label><input className="input" value={lab.en} onChange={(e) => setLab({ ...lab, en: e.target.value })} /></div><div className="field"><label>{t('Arabic')}</label><input className="input" dir="rtl" value={lab.ar} onChange={(e) => setLab({ ...lab, ar: e.target.value })} /></div></div>
-      <div className="flex gap-1 items-center mt-2"><button className="btn btn-primary" onClick={() => { setPlatform('content.stats', stats, { area: 'Website' }); setPlatform('content.accreditedLabelEn', lab.en, { area: 'Website' }); setPlatform('content.accreditedLabelAr', lab.ar, { area: 'Website' }); setOk(true); }}><Save size={15} /> {t('Save')}</button><Saved on={ok} /></div>
+      <div className="flex gap-1 items-center mt-2"><button className="btn btn-primary" onClick={() => save(async () => { await setPlatform('content.stats', stats, { area: 'Website' }); await setPlatform('content.accreditedLabelEn', lab.en, { area: 'Website' }); await setPlatform('content.accreditedLabelAr', lab.ar, { area: 'Website' }); setOk(true); })}><Save size={15} /> {t('Save')}</button><Saved on={ok} /></div>
+      {SaveError}
     </div>
   );
 }
@@ -85,6 +119,7 @@ function HomeFigures() {
 /** Generic editor for a list setting (FAQ, news, ticker). */
 function ListEditor({ path, fields, blank, feature }) {
   const { t } = useLang();
+  const [save, SaveError] = useSave();
   const p = getPlatform();
   const get = (obj, pth) => pth.split('.').reduce((o, k) => o?.[k], obj);
   const [items, setItems] = useState(get(p, path));
@@ -107,13 +142,15 @@ function ListEditor({ path, fields, blank, feature }) {
           <button className="btn btn-outline btn-sm mt-1" onClick={() => setItems(items.filter((_, j) => j !== i))}><Trash2 size={14} /> {t('Remove')}</button>
         </div>
       ))}
-      <div className="flex gap-1 items-center"><button className="btn btn-outline btn-sm" onClick={() => setItems([...items, { ...blank, id: blank.id === '' ? `x${Date.now().toString(36)}` : undefined }])}><Plus size={14} /> {t('Add')}</button><button className="btn btn-primary btn-sm" onClick={() => { setPlatform(path, items, { area: 'Website' }); setOk(true); }}><Save size={14} /> {t('Save')}</button><Saved on={ok} /></div>
+      <div className="flex gap-1 items-center"><button className="btn btn-outline btn-sm" onClick={() => setItems([...items, { ...blank, id: blank.id === '' ? `x${Date.now().toString(36)}` : undefined }])}><Plus size={14} /> {t('Add')}</button><button className="btn btn-primary btn-sm" onClick={() => save(async () => { await setPlatform(path, items, { area: 'Website' }); setOk(true); })}><Save size={14} /> {t('Save')}</button><Saved on={ok} /></div>
+      {SaveError}
     </div>
   );
 }
 
 function Video() {
   const { t } = useLang();
+  const [save, SaveError] = useSave();
   const p = getPlatform();
   const [v, setV] = useState(p.video);
   const [ok, setOk] = useState(false);
@@ -121,13 +158,14 @@ function Video() {
   return (
     <div className="card">
       <label className="checkbox mb-2"><input type="checkbox" checked={!!p.features.video} onChange={(e) => setPlatform('features.video', e.target.checked, { area: 'Website' })} /> {t('Show the video on the website')}</label>
-      {['short', 'full'].map((w) => (
-        <div className="card-soft mb-2" key={w}><b>{t(w === 'short' ? 'Short version' : 'Full version')}</b>
-          <div className="form-grid mt-1">{[['titleEn', 'Title (English)'], ['titleAr', 'Title (Arabic)', 'rtl'], ['url', 'Video URL (MP4)', 'ltr'], ['poster', 'Poster image URL', 'ltr']].map(([k, l, dir]) => <div key={k} className="field"><label>{t(l)}</label><input className="input" dir={dir} value={v[w][k] || ''} onChange={(e) => set(w, k, e.target.value)} /></div>)}</div>
+      {['en', 'ar'].map((w) => (
+        <div className="card-soft mb-2" key={w}><b>{t(w === 'en' ? 'English version' : 'Arabic version')}</b>
+          <div className="form-grid mt-1">{[['title', 'Title', w === 'ar' ? 'rtl' : undefined], ['url', 'Video URL (MP4)', 'ltr'], ['poster', 'Poster image URL', 'ltr']].map(([k, l, dir]) => <div key={k} className="field"><label>{t(l)}</label><input className="input" dir={dir} value={v[w][k] || ''} onChange={(e) => set(w, k, e.target.value)} /></div>)}</div>
         </div>
       ))}
       <p className="muted" style={{ fontSize: 13 }}>{t('The video loads only when the visitor presses play, so it never slows the page.')}</p>
-      <div className="flex gap-1 items-center"><button className="btn btn-primary" onClick={() => { setPlatform('video', v, { area: 'Website' }); setOk(true); }}><Save size={15} /> {t('Save')}</button><Saved on={ok} /></div>
+      <div className="flex gap-1 items-center"><button className="btn btn-primary" onClick={() => save(async () => { await setPlatform('video', v, { area: 'Website' }); setOk(true); })}><Save size={15} /> {t('Save')}</button><Saved on={ok} /></div>
+      {SaveError}
     </div>
   );
 }
@@ -171,18 +209,19 @@ function Policies() {
   const [key, setKey] = useState('terms');
   const cur = pol[key];
   const last = cur.versions[cur.versions.length - 1];
-  const [draft, setDraft] = useState({ version: '', effectiveDate: new Date().toISOString().slice(0, 10), en: last.en, ar: last.ar });
+  const [draft, setDraft] = useState({ version: '', effectiveDate: dayOf(), en: last.en, ar: last.ar });
   const [confirm, setConfirm] = useState(false);
   const [err, setErr] = useState('');
   const [ok, setOk] = useState('');
-  const pick = (k) => { setKey(k); const l = pol[k].versions.slice(-1)[0]; setDraft({ version: '', effectiveDate: new Date().toISOString().slice(0, 10), en: l.en, ar: l.ar }); setConfirm(false); setOk(''); };
-  const publish = () => {
+  const pick = (k) => { setKey(k); const l = pol[k].versions.slice(-1)[0]; setDraft({ version: '', effectiveDate: dayOf(), en: l.en, ar: l.ar }); setConfirm(false); setOk(''); };
+  const publish = async () => {
     try {
       setErr('');
       if (!/^\d+\.\d+$/.test(draft.version)) throw Object.assign(new Error(''), { key: 'Version: number like 1.1' });
       if (cur.versions.some((v) => v.version === draft.version)) throw Object.assign(new Error(''), { key: 'This version already exists.' });
       const versions = [...cur.versions, { ...draft }];
-      if (draft.effectiveDate === new Date().toISOString().slice(0, 10)) setPlatform(`policies.${key}.versions`, versions, { area: 'Policies' });
+      if (draft.effectiveDate === dayOf()) await setPlatform(`policies.${key}.versions`, versions, { area: 'Policies' });
+      else if (LIVE) await live.setSetting(`policies.${key}.versions`, versions); // the version carries its own start date
       else scheduleChange({ path: `policies.${key}.versions`, value: versions, effectiveDate: draft.effectiveDate, label: `${cur.title} v${draft.version}` });
       setOk(t('Version {v} saved. It is shown at the next sign-in from {date} and must be accepted.', { v: draft.version, date: fmtDate(draft.effectiveDate, locale) }));
       setConfirm(false);
@@ -190,7 +229,7 @@ function Policies() {
   };
   return (
     <div className="card">
-      <div className="chip-group mb-2">{Object.keys(pol).map((k) => <button key={k} className={`chip ${k === key ? 'on' : ''}`} onClick={() => pick(k)}>{t(pol[k].title)}</button>)}</div>
+      <div className="chip-group mb-2">{Object.keys(pol).filter((k) => k !== 'partnerAgreement' || partnersOn()).map((k) => <button key={k} className={`chip ${k === key ? 'on' : ''}`} onClick={() => pick(k)}>{t(pol[k].title)}</button>)}</div>
       <h4>{t('Versions')}</h4>
       <ul className="tl-mini">{cur.versions.map((v) => <li key={v.version}><b>v{v.version}</b> · {t('in force from {date}', { date: fmtDate(v.effectiveDate, locale) })}</li>)}</ul>
       <h4 className="mt-2">{t('New version')}</h4>
@@ -198,7 +237,7 @@ function Policies() {
       {ok && <div className="alert success mb-1"><CheckCircle2 size={16} /> {ok}</div>}
       <div className="form-grid">
         <div className="field"><label>{t('Version')}</label><input className="input" dir="ltr" placeholder="1.1" value={draft.version} onChange={(e) => setDraft({ ...draft, version: e.target.value })} /></div>
-        <div className="field"><label>{t('In force from')}</label><input className="input" type="date" dir="ltr" min={new Date().toISOString().slice(0, 10)} value={draft.effectiveDate} onChange={(e) => setDraft({ ...draft, effectiveDate: e.target.value })} /></div>
+        <div className="field"><label>{t('In force from')}</label><input className="input" type="date" dir="ltr" min={dayOf()} value={draft.effectiveDate} onChange={(e) => setDraft({ ...draft, effectiveDate: e.target.value })} /></div>
         <div className="field full"><label>{t('Text (English)')}</label><textarea className="input" rows="8" value={draft.en} onChange={(e) => setDraft({ ...draft, en: e.target.value })} /></div>
         <div className="field full"><label>{t('Text (Arabic)')}</label><textarea className="input" dir="rtl" rows="8" value={draft.ar} onChange={(e) => setDraft({ ...draft, ar: e.target.value })} /></div>
       </div>

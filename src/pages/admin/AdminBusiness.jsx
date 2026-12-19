@@ -1,25 +1,31 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import {
   TrendingUp, Wallet, Repeat, UserPlus, CheckCircle2, RefreshCw, LifeBuoy, BatteryLow, Download, Send, X, Pencil, Save,
   FileSpreadsheet, Building2, Package as PackageIcon, BarChart3, Megaphone, Search, AlertTriangle, CalendarClock, Receipt, Undo2, Power,
-  MessageSquare, RotateCcw, MoreHorizontal, UserCheck, Clock, PlayCircle, Mail, Trash2,
+  MessageSquare, RotateCcw, MoreHorizontal, UserCheck, Clock, PlayCircle, Mail,
 } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { getUserById } from '../../services/api';
 import { setCompanyActive, grantInvoices } from '../../services/admin';
+import { LIVE } from '../../services/http';
+import * as live from '../../services/live';
 import { useLang, errText } from '../../i18n/LanguageContext';
 import { useDbVersion } from '../../hooks/useDb';
 import { PageTitle, Badge } from './Admin';
 import { adminOverview, salesReport, companyStats, platformReport, plByPeriod, allInvoiceRows, thisMonth, DATE_PRESETS, rangeKey, RANGES, PAYMENT_TYPES, exportSheets, saveFinance, getFinance, DEFAULT_FINANCE } from '../../services/reports';
 import ReportGrid from '../../components/ReportGrid';
-import { getTickets, ticketStats, replyTicket, setTicket, updateTickets, deleteTickets, TICKET_STATUSES, TICKET_PRIORITIES, TICKET_CATEGORIES, TICKET_TEAMS } from '../../services/support';
+import { getTickets, ticketStats, replyTicket, setTicket, updateTickets, TICKET_STATUSES, TICKET_PRIORITIES, TICKET_CATEGORIES, TICKET_TEAMS } from '../../services/support';
+import { subscribers, usageRanking, successRates } from '../../services/brdReports';
+import { feature } from '../../services/platform';
+import { useAuth } from '../../context/AuthContext';
+import LiveFinance from '../staff/LiveFinance';
 import { AUDIENCES, LINKS, recipients, sendBroadcast, getBroadcasts } from '../../services/broadcasts';
 import { StackedBars, Legend, HBars, Donut, Stat, RangePicker, DateRangeFilter, rangeText } from '../../components/AdminCharts';
 import { formatMoney, packages } from '../../data/packages';
 import { fmtDate, fmtDateTime, timeAgo } from '../../utils/format';
 
-const PKG_COLOR = { basic: '#8fd3e6', standard: '#3DB4D2', platinum: '#092F58' };
+const PKG_COLOR = { freemium: '#cbd5e1', basic: '#8fd3e6', pro: '#3DB4D2', premium: '#092F58', enterprise: '#C99B5B' };
 const REFUND = { id: 'Refund', color: '#ef4444', label: 'Refunds' };
 const money0 = (v) => formatMoney(Math.round(v));
 
@@ -47,7 +53,8 @@ export function AdminOverview() {
   const tk = ticketStats();
   const tickets = getTickets().filter((x) => x.status !== 'Resolved').slice(0, 4);
   const m = o.month;
-  const yearly = salesReport('12m');
+  const yearly = LIVE ? { profitSeries: o.yearly } : salesReport('12m');
+  const phase2 = feature('customerInvoicing'); // customers' own invoices are a later phase
 
   return (
     <>
@@ -60,8 +67,8 @@ export function AdminOverview() {
         <Stat icon={Wallet} label="Sales · last 30 days" value={money0(m.gross)} trend={m.trend} sub={t('{n} payments', { n: m.count })} onClick={() => navigate('/admin/sales')} />
         <Stat icon={Repeat} tone="purple" label="Monthly recurring revenue" value={money0(o.month.mrr)} sub={t('{n} active subscriptions', { n: o.active })} onClick={() => navigate('/admin/packages')} />
         <Stat icon={UserPlus} tone="orange" label="New customers this month" value={o.newThisMonth} sub={t('{n} companies in total', { n: o.companies })} onClick={() => navigate('/admin/companies')} />
-        <Stat icon={CheckCircle2} tone="green" label="Invoices passed today" value={o.passedToday.toLocaleString()} sub={t('{n} failed today', { n: o.failedToday })} onClick={() => navigate('/admin/monitoring')} />
-        <Stat icon={RefreshCw} tone={o.pending ? 'orange' : ''} label="Pending to sync" value={o.pending.toLocaleString()} sub={[o.oldestPending ? t('Oldest waiting {ago}', { ago: timeAgo(o.oldestPending.createdAt, t) }) : t('Nothing waiting'), o.failed ? t('{n} failed to resend', { n: o.failed }) : ''].filter(Boolean).join(' · ')} onClick={() => navigate('/admin/queue')} />
+        {phase2 && <Stat icon={CheckCircle2} tone="green" label="Invoices passed today" value={o.passedToday.toLocaleString()} sub={t('{n} failed today', { n: o.failedToday })} onClick={() => navigate('/admin/monitoring')} />}
+        {phase2 && <Stat icon={RefreshCw} tone={o.pending ? 'orange' : ''} label="Pending to sync" value={o.pending.toLocaleString()} sub={[o.oldestPending ? t('Oldest waiting {ago}', { ago: timeAgo(o.oldestPending.createdAt, t) }) : t('Nothing waiting'), o.failed ? t('{n} failed to resend', { n: o.failed }) : ''].filter(Boolean).join(' · ')} onClick={() => navigate('/admin/queue')} />}
         <Stat icon={LifeBuoy} tone={tk.urgent ? 'red' : ''} label="Open support tickets" value={tk.open} sub={t('{u} urgent · {n} without reply', { u: tk.urgent, n: tk.unanswered })} onClick={() => navigate('/admin/support')} />
         <Stat icon={BatteryLow} tone={o.lowBalance ? 'red' : ''} label="Companies low on invoices" value={o.lowBalance} sub={t('{n} renewals in 30 days', { n: o.expiringSoon })} onClick={() => navigate('/admin/companies?f=low')} />
       </div>
@@ -113,10 +120,10 @@ export function AdminOverview() {
           </div>
         </div>
         <div className="grid" style={{ gap: 16, alignContent: 'start' }}>
-          <div className="card">
+          {phase2 && <div className="card">
             <div className="card-head"><h3>{t('Invoice sync')}</h3><Link to="/admin/queue" className="link-btn">{t('Open queue')} →</Link></div>
             <HBars rows={[...o.pendingByStatus, { label: 'Failed', value: o.failed, color: '#ef4444' }]} translate color="#f59e0b" max={Math.max(1, o.pending, o.failed)} />
-          </div>
+          </div>}
           <div className="card">
             <div className="card-head"><h3>{t('Support')}</h3><Link to="/admin/support" className="link-btn">{t('All tickets')} →</Link></div>
             <ul className="activity-list">
@@ -166,7 +173,7 @@ function CostsForm({ onDone }) {
         <div className="field"><label>{t('Fixed running costs per month (AED)')}</label><input className="input" dir="ltr" type="number" value={f.monthlyFixed} onChange={set('monthlyFixed')} /></div>
       </div>
       <div className="flex gap-1">
-        <button className="btn btn-primary btn-sm" onClick={() => { saveFinance(f); onDone(); }}><Save size={15} /> {t('Save costs')}</button>
+        <button className="btn btn-primary btn-sm" onClick={async () => { await saveFinance(f); onDone(); }}><Save size={15} /> {t('Save costs')}</button>
         <button className="btn btn-outline btn-sm" onClick={() => setF(DEFAULT_FINANCE)}><Undo2 size={15} /> {t('Defaults')}</button>
       </div>
     </div>
@@ -325,16 +332,16 @@ export function AdminSupport() {
   const all = getTickets();
   const list = all.filter((x) => (filter === 'All' ? true : filter === 'unresolved' ? x.status !== 'Resolved' : x.status === filter))
     .filter((x) => !q || [x.id, x.subject, x.company, x.email].some((v) => String(v).toLowerCase().includes(q.toLowerCase())));
-  const tk = all.find((x) => x.id === openId);
+  const tk = all.find((x) => x.id === openId || (x.uid && x.uid === openId));
   const navigate = useNavigate();
   const [selected, setSelected] = useState([]);
-  const [confirmDel, setConfirmDel] = useState(null);
   const [done, setDone] = useState('');
   const flash = (m) => { setDone(m); setTimeout(() => setDone(''), 2200); };
   const toggle = (id) => setSelected((l) => (l.includes(id) ? l.filter((x) => x !== id) : [...l, id]));
-  const act = (ids, patch, message) => { const n = updateTickets(ids, patch); if (message && n) flash(message); };
-  const bulk = (patch) => { const n = updateTickets(selected, patch); flash(t('{n} ticket(s) updated.', { n })); setSelected([]); };
-  const send = (status) => { setError(null); try { replyTicket(tk.id, { from: 'support', name: 'MEI Support', text: reply, status }); setReply(''); } catch (e) { setError(e); } };
+  useEffect(() => { if (LIVE && openId) live.openTicket(openId); }, [openId]);
+  const act = async (ids, patch, message) => { const n = await updateTickets(ids, patch); if (message && n) flash(message); };
+  const bulk = async (patch) => { const n = await updateTickets(selected, patch); flash(t('{n} ticket(s) updated.', { n })); setSelected([]); };
+  const send = async (status) => { setError(null); try { await replyTicket(tk.id, { from: 'support', name: 'MEI Support', text: reply, status }); setReply(''); } catch (e) { setError(e); } };
   const PRIO = { Urgent: 'red', High: 'orange', Normal: 'blue', Low: 'gray' };
 
   return (
@@ -364,9 +371,6 @@ export function AdminSupport() {
             <select className="input input-sm" value="" onChange={(e) => e.target.value && bulk({ priority: e.target.value })} aria-label={t('Priority')}>
               <option value="">{t('Set priority…')}</option>{TICKET_PRIORITIES.map((x) => <option key={x} value={x}>{t(x)}</option>)}
             </select>
-            {confirmDel === 'bulk'
-              ? <><span className="text-danger" style={{ fontSize: 13 }}>{t('Delete {n} ticket(s)?', { n: selected.length })}</span><button className="btn btn-danger btn-sm" onClick={() => { deleteTickets(selected); setSelected([]); setConfirmDel(null); flash(t('Deleted.')); }}>{t('Delete')}</button><button className="btn btn-outline btn-sm" onClick={() => setConfirmDel(null)}>{t('Cancel')}</button></>
-              : <button className="btn btn-outline btn-sm text-danger" onClick={() => setConfirmDel('bulk')}><Trash2 size={15} /> {t('Delete')}</button>}
             <button className="link-btn" onClick={() => setSelected([])}>{t('Clear')}</button>
           </div>
         )}
@@ -407,19 +411,10 @@ export function AdminSupport() {
                             {x.userId && <button onClick={() => { close(); navigate(`/admin/companies?open=${x.userId}`); }}><Building2 size={14} /> {t('Open company')}</button>}
                             {x.userId && <button onClick={() => { close(); navigate('/admin/notifications', { state: { selected: [x.userId] } }); }}><Megaphone size={14} /> {t('Send notification')}</button>}
                             {x.email && <a href={`mailto:${x.email}?subject=${encodeURIComponent(`[${x.id}] ${x.subject}`)}`} onClick={close}><Mail size={14} /> {t('Email the customer')}</a>}
-                            <div className="rm-sep" />
-                            <button className="danger" onClick={() => { close(); setConfirmDel(x.id); }}><Trash2 size={14} /> {t('Delete ticket')}</button>
                           </>
                         )}
                       </RowMenu>
                     </div>
-                    {confirmDel === x.id && (
-                      <div className="row-confirm">
-                        <span>{t('Delete {id}?', { id: x.id })}</span>
-                        <button className="btn btn-danger btn-sm" onClick={() => { deleteTickets([x.id]); setConfirmDel(null); flash(t('{id} deleted.', { id: x.id })); }}>{t('Delete')}</button>
-                        <button className="btn btn-outline btn-sm" onClick={() => setConfirmDel(null)}>{t('Cancel')}</button>
-                      </div>
-                    )}
                   </td>
                 </tr>
               ))}
@@ -452,7 +447,8 @@ export function AdminSupport() {
               </details>
             )}
             <div className="ticket-msgs">
-              {tk.messages.map((m, i) => (
+              {LIVE && !tk.loaded && <p className="muted">{t('Loading…')}</p>}
+              {tk.messages.filter((m) => !m.hidden).map((m, i) => (
                 <div key={i} className={`ticket-msg ${m.from}`}><small>{m.name || t(m.from === 'support' ? 'MEI Support' : 'Customer')} · {fmtDateTime(m.at, locale)}</small><p dir="auto">{m.text}</p></div>
               ))}
             </div>
@@ -477,21 +473,21 @@ export function AdminNotifications() {
   useDbVersion();
   const location = useLocation();
   const [f, setF] = useState({
-    audience: location.state?.audience || (location.state?.selected ? 'selected' : 'all'), packageId: 'standard', selected: location.state?.selected || [],
+    audience: location.state?.audience || (location.state?.selected ? 'selected' : 'all'), packageId: 'pro', selected: location.state?.selected || [],
     level: 'info', title: '', message: '', link: '',
   });
   const [q, setQ] = useState('');
   const [error, setError] = useState(null);
   const [sent, setSent] = useState(null);
-  const comps = useMemo(() => companyStats().sort((a, b) => a.company.localeCompare(b.company)), []);
+  const comps = [...companyStats()].sort((a, b) => a.company.localeCompare(b.company));
   const to = recipients(f);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const toggle = (id) => setF({ ...f, selected: f.selected.includes(id) ? f.selected.filter((x) => x !== id) : [...f.selected, id] });
   const history = getBroadcasts();
 
-  const submit = (e) => {
+  const submit = async (e) => {
     e.preventDefault(); setError(null); setSent(null);
-    try { setSent(sendBroadcast(f)); setF({ ...f, title: '', message: '' }); } catch (err) { setError(err); }
+    try { setSent(await sendBroadcast(f)); setF({ ...f, title: '', message: '' }); } catch (err) { setError(err); }
   };
 
   const LEVELS = [['info', 'Information'], ['success', 'Good news'], ['warning', 'Warning'], ['danger', 'Important']];
@@ -540,7 +536,7 @@ export function AdminNotifications() {
                 <time className="muted">{fmtDate(b.at, locale)}</time>
               </li>
             ))}
-            {!history.length && <li className="muted">{t('Nothing sent yet.')}</li>}
+            {!history.length && <li className="muted" style={{ display: 'block' }}>{t('Nothing sent yet.')}</li>}
           </ul>
         </div>
       </div>
@@ -552,10 +548,13 @@ export function AdminNotifications() {
 const ADMIN_REPORTS = [
   { id: 'sales', icon: Receipt, title: 'Sales & payments', desc: 'Every payment with VAT', ranged: true },
   { id: 'pl', icon: TrendingUp, title: 'Profit & loss', desc: 'Per period, after costs', ranged: true },
-  { id: 'companies', icon: Building2, title: 'Companies & balances', desc: 'Invoices left, passed, failed' },
+  { id: 'subscribers', icon: Building2, title: 'Subscribers', desc: 'Stage, package and monthly value' },
+  { id: 'usage', icon: BarChart3, title: 'Documents and top customers', desc: 'Documents sent per customer', ranged: true },
+  { id: 'rates', icon: CheckCircle2, title: 'Success rates', desc: 'Linking and sending', ranged: true },
+  { id: 'companies', icon: Building2, title: 'Companies & balances', desc: 'Invoices left, passed, failed', phase2: true },
   { id: 'packages', icon: PackageIcon, title: 'Packages', desc: 'Subscribers, MRR and sales', ranged: true },
-  { id: 'invoices', icon: FileSpreadsheet, title: 'All invoices', desc: 'Across every company', ranged: true },
-  { id: 'volume', icon: BarChart3, title: 'Invoice volume per company', desc: 'Passed, failed, value', ranged: true },
+  { id: 'invoices', icon: FileSpreadsheet, title: 'All invoices', desc: 'Across every company', ranged: true, phase2: true },
+  { id: 'volume', icon: BarChart3, title: 'Invoice volume per company', desc: 'Passed, failed, value', ranged: true, phase2: true },
   { id: 'support', icon: LifeBuoy, title: 'Support tickets', desc: 'Status and reply time' },
 ];
 
@@ -585,6 +584,31 @@ function adminReport(id, range, t) {
         rows: r.rows, sort: { key: 'date', dir: 'desc' },
       };
     }
+    case 'subscribers':
+      return {
+        columns: [
+          { key: 'company', label: 'Company', strong: true }, { key: 'tin', label: 'TIN', ltr: true }, { key: 'trn', label: 'TRN', ltr: true }, { key: 'emirate', label: 'Emirate', translate: true },
+          { key: 'stage', label: 'Stage', type: 'badge' }, { key: 'packageName', label: 'Package', translate: true }, { key: 'billing', label: 'Billing', translate: true }, { key: 'linked', label: 'Linked', translate: true },
+          { key: 'activatedAt', label: 'Activated', type: 'date' }, { key: 'endDate', label: 'Renews or ends', type: 'date' }, { key: 'mrr', label: 'MRR', type: 'money' },
+        ],
+        rows: subscribers(), sort: { key: 'mrr', dir: 'desc' },
+      };
+    case 'usage':
+      return {
+        columns: [
+          { key: 'rank', label: 'Rank', type: 'number', total: false }, { key: 'company', label: 'Company', strong: true }, { key: 'packageName', label: 'Package', translate: true }, { key: 'quota', label: 'Documents / month', type: 'number', total: false },
+          { key: 'docs', label: 'Documents sent', type: 'number' }, { key: 'share', label: 'Share of all', type: 'percent' }, { key: 'overage', label: 'Extra documents now', type: 'number' }, { key: 'overageAmount', label: 'Extra amount now', type: 'money' },
+        ],
+        rows: usageRanking(range),
+      };
+    case 'rates':
+      return {
+        columns: [
+          { key: 'label', label: 'Operation', translate: true, strong: true }, { key: 'total', label: 'Attempts', type: 'number', total: false }, { key: 'ok', label: 'Succeeded', type: 'number', total: false },
+          { key: 'failed', label: 'Failed', type: 'number', total: false }, { key: 'rate', label: 'Success rate', type: 'percent' }, { key: 'reason', label: 'Most common reason for failure', translate: true },
+        ],
+        rows: successRates(range),
+      };
     case 'companies':
       return {
         columns: [
@@ -640,13 +664,18 @@ function adminReport(id, range, t) {
   }
 }
 
-export function AdminReports() {
+export function AdminReports() { return LIVE ? <LiveFinance profit /> : <SampleReports />; }
+
+function SampleReports() {
   const { t, locale } = useLang();
   useDbVersion();
   const location = useLocation();
   const navigate = useNavigate();
+  const { staffLevel } = useAuth();
   const id = new URLSearchParams(location.search).get('r') || 'sales';
-  const def = ADMIN_REPORTS.find((r) => r.id === id) || ADMIN_REPORTS[0];
+  // Profit is for the manager only (RPT-04); reports on customers' own invoices belong to the later phase.
+  const list = ADMIN_REPORTS.filter((r) => (r.id !== 'pl' || staffLevel('profit')) && (!r.phase2 || feature('customerInvoicing')));
+  const def = list.find((r) => r.id === id) || list[0];
   const [range, setRange] = useState(thisMonth);
   const tl = Object.assign((k, v) => t(k, v), { locale });
   const rep = adminReport(def.id, range, tl);
@@ -656,7 +685,7 @@ export function AdminReports() {
     <>
       <PageTitle title="Reports" sub="Pick a report, search it, then print it or export it as PDF or Excel." />
       <div className="report-tabs">
-        {ADMIN_REPORTS.map((r) => (
+        {list.map((r) => (
           <button key={r.id} className={`report-tab ${r.id === def.id ? 'on' : ''}`} onClick={() => navigate(`/admin/reports?r=${r.id}`, { replace: true })}>
             <r.icon size={20} /><span><b>{t(r.title)}</b><small>{t(r.desc)}</small></span>
           </button>
@@ -703,7 +732,7 @@ export function AdminCompanies() {
       case 'Active': return c.status === 'Active';
       case 'low': return c.status === 'Active' && c.limit && c.usedPct >= 80;
       case 'expiring': return c.status === 'Active' && c.endDate && new Date(c.endDate) <= in30;
-      case 'Expired': return c.status === 'Expired' || c.status === 'Refunded (Locked)';
+      case 'Expired': return ['Expired', 'Refunded (Locked)', 'Suspended', 'Cancelled', 'Disconnected'].includes(c.status);
       case 'none': return !c.packageId;
       case 'inactive': return !c.active;
       default: return true;
@@ -771,6 +800,10 @@ export function AdminCompanies() {
 function CompanyDrawer({ c, onClose, navigate }) {
   const { t, locale } = useLang();
   const u = getUserById(c.userId);
+  const [err, setErr] = useState(null);
+  useEffect(() => { live.openCustomer(c.userId); }, [c.userId]);
+  const { staffCan } = useAuth();
+  const run = async (fn) => { setErr(null); try { return await fn(); } catch (e) { setErr(e); return null; } };
   const [grant, setGrant] = useState('');
   const [granted, setGranted] = useState(0);
   if (!u) return null;
@@ -798,21 +831,22 @@ function CompanyDrawer({ c, onClose, navigate }) {
           <div><span>{t('Ends')}</span><b>{fmtDate(c.endDate, locale)}</b></div>
           <div><span>{t('Users')}</span><b dir="ltr">{c.users} / {c.usersLimit || '—'}</b></div>
           <div><span>{t('Registered')}</span><b>{fmtDate(u.createdAt, locale)}</b></div>
-          <div><span>{t('Customers / items')}</span><b dir="ltr">{c.customers} / {c.items}</b></div>
+          {!LIVE && <div><span>{t('Customers / items')}</span><b dir="ltr">{c.customers} / {c.items}</b></div>}
           <div><span>{t('Last invoice')}</span><b>{c.lastInvoice ? timeAgo(c.lastInvoice, t) : '—'}</b></div>
         </div>
 
         <div className="flex gap-1 wrap mt-2">
-          <button className="btn btn-primary btn-sm" onClick={() => navigate('/admin/notifications', { state: { selected: [c.userId] } })}><Megaphone size={15} /> {t('Send notification')}</button>
-          <button className={`btn btn-sm ${u.disabled ? 'btn-primary' : 'btn-outline'}`} onClick={() => setCompanyActive(u.id, !!u.disabled)}><Power size={15} /> {t(u.disabled ? 'Activate company' : 'Deactivate company')}</button>
+          {staffCan('assign', 'act') && <button className="btn btn-primary btn-sm" onClick={() => navigate('/admin/notifications', { state: { selected: [c.userId] } })}><Megaphone size={15} /> {t('Send notification')}</button>}
+          {staffCan('assign', 'act') && <button className={`btn btn-sm ${u.disabled ? 'btn-primary' : 'btn-outline'}`} onClick={() => run(() => setCompanyActive(u.id, !!u.disabled))}><Power size={15} /> {t(u.disabled ? 'Activate company' : 'Deactivate company')}</button>}
         </div>
-        {u.subscription && (
+        {err && <div className="alert error mt-1">{errText(t, err)}</div>}
+        {u.subscription && staffCan('packages', 'act') && (
           <div className="card-soft mt-2">
             <b>{t('Add free invoices')}</b>
             <p className="muted mb-1" style={{ fontSize: 13 }}>{t('Goodwill credit added to the current package, for example after an outage.')}</p>
             <div className="flex gap-1">
               <input className="input" dir="ltr" type="number" min="1" style={{ maxWidth: 140 }} value={grant} onChange={(e) => setGrant(e.target.value)} placeholder="50" />
-              <button className="btn btn-outline btn-sm" disabled={!(Number(grant) > 0)} onClick={() => { setGranted(grantInvoices(u.id, grant, 'Admin credit')); setGrant(''); }}>{t('Add')}</button>
+              <button className="btn btn-outline btn-sm" disabled={!(Number(grant) > 0)} onClick={() => run(async () => { setGranted(await grantInvoices(u.id, grant, 'Admin credit')); setGrant(''); })}>{t('Add')}</button>
             </div>
             {granted > 0 && <div className="alert success mt-1"><CheckCircle2 size={16} /> {t('{n} invoices added.', { n: granted })}</div>}
           </div>

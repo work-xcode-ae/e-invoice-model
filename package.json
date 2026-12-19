@@ -1,13 +1,15 @@
 {
   "name": "model-einvoice-web",
   "private": true,
-  "version": "1.0.0",
+  "version": "2.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "demo": "vite --mode demo",
     "build": "vite build",
+    "build:demo": "vite build --mode demo",
     "preview": "vite preview",
-    "proxy": "node server/qvalia-proxy.mjs"
+    "proxy": "node server/access-point-proxy.mjs"
   },
   "dependencies": {
     "@fontsource/ibm-plex-sans-arabic": "^5.3.0",

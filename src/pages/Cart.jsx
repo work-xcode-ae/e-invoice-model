@@ -1,33 +1,75 @@
-import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ShoppingCart, Trash2, Loader2, CheckCircle2, Lock, FileText, AlertCircle, ArrowUpCircle, CreditCard, Landmark, Tag, Info } from 'lucide-react';
 import PageHero from '../components/PageHero';
 import { useAuth } from '../context/AuthContext';
 import { getPackage, billingPeriods, periodPrice, formatMoney, annualSaving } from '../data/packages';
-import { quoteCart, checkout, bankTransferAllowed, tokenizeCard } from '../services/billing';
+import { quoteCart, checkout, bankTransferAllowed } from '../services/billing';
+import { LIVE } from '../services/http';
+import * as live from '../services/live';
+import GatewayDemo from '../components/GatewayDemo';
 import { upcomingPeriods } from '../services/tax';
 import { getPlatform } from '../services/platform';
 import { useLang, errText } from '../i18n/LanguageContext';
-import { fmtDate } from '../utils/format';
+import { fmtDate, lineText } from '../utils/format';
 
-const lineText = (t, l) => (typeof l.desc === 'string' ? t(l.desc) : t(l.desc.key, { ...(l.desc.vars || {}), name: t(l.desc.vars?.name), period: t(l.desc.vars?.period), type: t(l.desc.vars?.type) }));
+/** The price from the API: the same calculation that the payment uses. */
+const fromApi = (q) => q && { lines: q.lines.map((l) => ({ ...l, desc: l.en, descAr: l.ar })), subtotal: q.subtotal, vat: q.vat, total: q.total, rate: q.vatRate, included: q.pricesIncludeVat, bankOk: q.bankTransferAllowed, discount: null };
 
 export default function Cart() {
-  const { t, locale } = useLang();
-  const { cart, setCart, user, isAuthenticated, refreshUser, can } = useAuth();
+  const { t, locale, lang } = useLang();
+  const { cart, setCart, user, isAuthenticated, isStaff, refreshUser, can } = useAuth();
   const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
   const [paying, setPaying] = useState(false);
   const [error, setError] = useState('');
   const [receipt, setReceipt] = useState(null);
   const [method, setMethod] = useState('Card');
   const [useSaved, setUseSaved] = useState(true);
-  const [card, setCard] = useState({ number: '', exp: '', name: '', save: true });
+  const [gateway, setGateway] = useState(false);
+  const [price, setPrice] = useState(null); // { q } or { error } from the API
   const [promo, setPromo] = useState(cart?.promo || '');
   const [bankRef, setBankRef] = useState('');
+  const paid = LIVE ? params.get('paid') : null;
+  const cancelled = LIVE && params.get('cancelled');
+  const asks = LIVE && isAuthenticated && !isStaff && can('billing') && !!cart;
+
+  // Back from the payment page: ask the API what happened. The page only says "paid" when the gateway confirmed it.
+  useEffect(() => {
+    if (!paid || !isAuthenticated) return undefined;
+    let on = true;
+    const ask = async (n) => {
+      try {
+        const p = await live.confirmPayment(paid);
+        if (!on) return;
+        if (p.status === 'Paid') { setCart(null); setReceipt({ invoice: { id: p.invoiceId }, type: p.type }); setParams({}, { replace: true }); } else if (p.status === 'Pending' && n < 8) setTimeout(() => on && ask(n + 1), 2500);
+        else { setError(p.error || (p.status === 'Pending' ? 'The payment is not confirmed yet. We will update your account as soon as the gateway confirms it.' : 'The payment was not completed. Nothing was charged.')); setParams({}, { replace: true }); }
+      } catch (e) { if (on) { setError(e); setParams({}, { replace: true }); } }
+    };
+    ask(0);
+    return () => { on = false; };
+  }, [paid, isAuthenticated]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!asks) { setPrice(null); return undefined; }
+    let on = true;
+    live.quote(cart).then((q) => on && setPrice({ q: fromApi(q) })).catch(async (e) => {
+      // A wrong code must not hide the price: show the error and the price without it.
+      const q = cart.promo ? await live.quote({ ...cart, promo: '' }).catch(() => null) : null;
+      if (on) setPrice({ error: e, q: fromApi(q) });
+    });
+    return () => { on = false; };
+  }, [asks, cart?.packageId, cart?.months, cart?.promo, cart?.type]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  if (paid && !receipt) {
+    return <><PageHero title={t('Your Cart')} crumb={t('Cart')} /><section className="section"><div className="container center"><Loader2 size={34} className="spin" style={{ margin: '0 auto 12px' }} /><h2>{t('Checking your payment…')}</h2><p className="muted">{t('Keep this page open. It takes a few seconds.')}</p></div></section></>;
+  }
 
   if (receipt) {
     const pending = receipt.pending;
     return (
+      <>
+      <PageHero title={t('Your Cart')} crumb={t('Cart')} />
       <section className="section">
         <div className="container">
           <div className="card success-hero" style={{ maxWidth: 620, padding: 36 }}>
@@ -36,11 +78,11 @@ export default function Cart() {
             {pending ? (
               <>
                 <p className="muted">{t('Your order {id} is waiting for the bank transfer. Nothing is submitted until our manager confirms the payment.', { id: receipt.order.id })}</p>
-                <BankDetails total={receipt.order.quote.total} reference={receipt.order.id} />
+                <BankDetails total={receipt.order.quote.total} reference={receipt.order.id} bank={receipt.order.bank} />
               </>
             ) : (
               <>
-                <p className="muted">{t('Tax invoice {no} was emailed to you. Your application is submitted.', { no: receipt.invoice.id })}</p>
+                <p className="muted">{t(receipt.type === 'New' ? 'Tax invoice {no} was emailed to you. Your application is submitted.' : 'Tax invoice {no} was emailed to you.', { no: receipt.invoice.id })}</p>
                 <div className="alert info" style={{ textAlign: 'start' }}><Info size={18} /> {receipt.type === 'New' ? t('Next: upload your documents. Your subscription year starts on the activation date, not today.') : t('Your plan is updated.')}</div>
               </>
             )}
@@ -48,11 +90,14 @@ export default function Cart() {
           </div>
         </div>
       </section>
+      </>
     );
   }
 
   if (isAuthenticated && !can('billing')) {
     return (
+      <>
+      <PageHero title={t('Your Cart')} crumb={t('Cart')} />
       <section className="section">
         <div className="container">
           <div className="card center" style={{ maxWidth: 520, margin: '0 auto', padding: 36 }}>
@@ -62,6 +107,7 @@ export default function Cart() {
           </div>
         </div>
       </section>
+      </>
     );
   }
 
@@ -84,26 +130,28 @@ export default function Cart() {
   const pkg = cart.type === 'package' ? getPackage(cart.packageId) : null;
   const upTo = cart.type === 'upgrade' ? getPackage(cart.packageId) : null;
   let q = null; let promoError = '';
-  try { q = quoteCart(cart, user); } catch (e) { promoError = e; q = quoteCart({ ...cart, promo: '' }, user); }
-  const bankOk = bankTransferAllowed(cart);
+  if (price?.q) { q = price.q; promoError = cart.promo ? price.error : ''; } else if (LIVE) q = quoteCart({ ...cart, promo: '' }, user);
+  else { try { q = quoteCart(cart, user); } catch (e) { promoError = e; q = quoteCart({ ...cart, promo: '' }, user); } }
+  const blocked = asks && price && !price.q ? price.error : null;
+  const bankOk = price?.q ? price.q.bankOk : bankTransferAllowed(cart);
   const saved = user?.card;
 
   const applyPromo = () => setCart({ ...cart, promo: promo.trim().toUpperCase() });
 
-  const pay = async () => {
+  const pay = async (c = null) => {
     if (!isAuthenticated) { navigate('/login', { state: { from: '/cart' } }); return; }
+    if (!LIVE && !c && method === 'Card' && !(useSaved && saved)) { setGateway(true); return; }
     setPaying(true); setError('');
     try {
-      let c = null;
-      if (method === 'Card' && !(useSaved && saved)) c = tokenizeCard(card);
-      const res = await checkout(user.id, promoError ? { ...cart, promo: '' } : cart, { method: method === 'Bank' ? 'Bank transfer' : 'Card', card: c, saveCardToo: card.save, bankRef });
+      const res = await checkout(user.id, promoError ? { ...cart, promo: '' } : cart, { method: method === 'Bank' ? 'Bank transfer' : 'Card', card: c, bankRef });
+      if (res.redirect) return; // the payment page of the gateway opens
       if (res.user) refreshUser(res.user);
       setCart(null);
       setReceipt(res);
     } catch (e) {
       setError(e);
     } finally {
-      setPaying(false);
+      setPaying(false); setGateway(false);
     }
   };
 
@@ -157,7 +205,7 @@ export default function Cart() {
             <div className="table-wrap">
               <table>
                 <tbody>
-                  {q.lines.map((l, i) => <tr key={i} className={l.amount < 0 ? 'text-success' : ''}><td>{lineText(t, l)}</td><td className="center" dir="ltr" style={{ textAlign: 'end' }}><b>{formatMoney(l.amount)}</b></td></tr>)}
+                  {q.lines.map((l, i) => <tr key={i} className={l.amount < 0 ? 'text-success' : ''}><td>{lineText(t, l, lang)}</td><td className="center" dir="ltr" style={{ textAlign: 'end' }}><b>{formatMoney(l.amount)}</b></td></tr>)}
                 </tbody>
               </table>
             </div>
@@ -176,28 +224,18 @@ export default function Cart() {
             <h4 className="mt-3">{t('Payment method')}</h4>
             <div className="grid" style={{ gap: 10 }}>
               <label className={`option-row ${method === 'Card' ? 'on' : ''}`}><span className="flex items-center gap-1"><input type="radio" checked={method === 'Card'} onChange={() => setMethod('Card')} /> <CreditCard size={16} /> {t('Card · no extra fee')}</span></label>
-              <label className={`option-row ${method === 'Bank' ? 'on' : ''} ${bankOk ? '' : 'row-muted'}`}><span className="flex items-center gap-1"><input type="radio" disabled={!bankOk} checked={method === 'Bank'} onChange={() => setMethod('Bank')} /> <Landmark size={16} /> {t('Bank transfer')}</span><small className="muted">{t(bankOk ? 'Confirmed by our manager' : 'Annual and Enterprise only')}</small></label>
+              <label className={`option-row ${method === 'Bank' ? 'on' : ''} ${bankOk ? '' : 'row-muted'}`}><span className="flex items-center gap-1"><input type="radio" disabled={!bankOk} checked={method === 'Bank'} onChange={() => setMethod('Bank')} /> <Landmark size={16} /> {t('Bank transfer')}</span><small className="muted">{t(bankOk ? 'Confirmed by our team' : 'Upgrades are paid by card')}</small></label>
             </div>
 
             {method === 'Card' && (
               <div className="mt-2">
-                {saved && (
-                  <label className="checkbox mb-1"><input type="checkbox" checked={useSaved} onChange={(e) => setUseSaved(e.target.checked)} /> {t('Use saved card {brand} •••• {last4}', { brand: saved.brand, last4: saved.last4 })}</label>
-                )}
-                {!(useSaved && saved) && (
-                  <div className="form-grid" style={{ gridTemplateColumns: '2fr 1fr' }}>
-                    <div className="field"><label>{t('Card number')}</label><input className="input" dir="ltr" inputMode="numeric" placeholder="4242 4242 4242 4242" value={card.number} onChange={(e) => setCard({ ...card, number: e.target.value })} /></div>
-                    <div className="field"><label>{t('Expiry')}</label><input className="input" dir="ltr" placeholder="MM/YY" value={card.exp} onChange={(e) => setCard({ ...card, exp: e.target.value })} /></div>
-                    <div className="field full"><label>{t('Name on card')}</label><input className="input" value={card.name} onChange={(e) => setCard({ ...card, name: e.target.value })} /></div>
-                    <label className="checkbox full"><input type="checkbox" checked={card.save} onChange={(e) => setCard({ ...card, save: e.target.checked })} /> {t('Save this card for automatic renewal')}</label>
-                    <p className="muted full mb-0" style={{ fontSize: 12 }}>{t('Demo: any future expiry works. A number ending in 0002 is declined.')}</p>
-                  </div>
-                )}
+                {!LIVE && saved && <label className="checkbox mb-1"><input type="checkbox" checked={useSaved} onChange={(e) => setUseSaved(e.target.checked)} /> {t('Use saved card {brand} •••• {last4}', { brand: saved.brand, last4: saved.last4 })}</label>}
+                {(LIVE || !(useSaved && saved)) && <p className="muted mb-0"><Lock size={13} /> {t('You type your card on the secure page of the payment gateway. It is saved there for automatic renewal.')}</p>}
               </div>
             )}
             {method === 'Bank' && (
               <div className="mt-2">
-                <BankDetails total={q.total} />
+                {LIVE ? <p className="muted mb-0">{t('You see the bank account and your order number after you place the order.')}</p> : <BankDetails total={q.total} />}
                 <div className="field mt-2"><label>{t('Your transfer reference (optional)')}</label><input className="input" dir="ltr" value={bankRef} onChange={(e) => setBankRef(e.target.value)} /></div>
               </div>
             )}
@@ -212,10 +250,11 @@ export default function Cart() {
               <p key={p.id} className="muted mt-1 mb-0" style={{ fontSize: 12.5 }}>{t('From {date}, VAT changes to {rate}%.', { date: fmtDate(p.from, locale), rate: p.registered ? p.billingRate : 0 })}</p>
             ))}
 
-            {error && <div className="alert error mt-2"><AlertCircle size={18} /> {errText(t, error)}</div>}
+            {cancelled && !error && <div className="alert info mt-2"><Info size={18} /> {t('You left the payment page. Nothing was charged.')}</div>}
+            {(error || blocked) && <div className="alert error mt-2"><AlertCircle size={18} /> {errText(t, error || blocked)}</div>}
             {!isAuthenticated && <div className="alert info mt-2"><Lock size={18} /> {t('Please log in or create an account to complete payment.')}</div>}
 
-            <button className="btn btn-block btn-lg btn-primary mt-2" onClick={pay} disabled={paying}>
+            <button className="btn btn-block btn-lg btn-primary mt-2" onClick={() => pay()} disabled={paying || !!blocked}>
               {paying ? <><Loader2 size={18} className="spin" /> {t('Processing payment…')}</>
                 : !isAuthenticated ? t('Login to continue')
                 : method === 'Bank' ? t('Place order') : t('Pay {amount}', { amount: formatMoney(q.total) })}
@@ -225,13 +264,15 @@ export default function Cart() {
           </aside>
         </div>
       </section>
+      {gateway && <GatewayDemo amount={q.total} onDone={pay} onClose={() => setGateway(false)} />}
     </>
   );
 }
 
-export function BankDetails({ total, reference }) {
+export function BankDetails({ total, reference, bank }) {
   const { t } = useLang();
-  const b = getPlatform().bank;
+  const b = bank || getPlatform().bank;
+  if (!b?.iban) return <div className="alert info"><Info size={16} /> {t('Our team sends you the bank account by email.')}</div>;
   return (
     <div className="kv-grid">
       <div><span>{t('Bank')}</span><b>{b.bankName}</b></div>

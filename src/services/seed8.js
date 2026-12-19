@@ -60,9 +60,8 @@ const companyExtras = (u, i) => ({
 const linked = (u, at) => ({ status: 'Linked', peppolId: `0235:${u.company.tin}`, tin: u.company.tin, authorisedAt: at, verifiedAt: at, smpRegistered: true, attempts: 1 });
 const docsAccepted = (at) => [
   { id: 'licence', label: 'Trade licence', fileName: 'trade-licence.pdf', uploadedAt: at, status: 'Accepted' },
-  { id: 'eid', label: 'Emirates ID of the authorised person', fileName: 'emirates-id.pdf', uploadedAt: at, status: 'Accepted' },
   { id: 'vat', label: 'VAT registration certificate', fileName: 'vat-certificate.pdf', uploadedAt: at, status: 'Accepted' },
-  { id: 'auth', label: 'Authorisation letter', fileName: 'authorisation-letter.pdf', uploadedAt: at, status: 'Accepted' },
+  { id: 'moa', label: 'Memorandum of association', fileName: 'memorandum.pdf', uploadedAt: at, status: 'Accepted' },
 ];
 const card = (last4, exp = '09/28', brand = 'Visa') => ({ token: `tok_${last4}seed`, brand, last4, exp, name: '', savedAt: iso(daysAgo(60)) });
 
@@ -149,7 +148,7 @@ export function migrateV8() {
       u.payments.push({ id: `pi_${c.id}`, date: iso(paid), type: 'New', method: c.method || 'Card', description: { key: '{name} package · {months} month(s)', vars: { name: pkg.name, months } }, total: +(((months === 12 ? pkg.annualPrice : pkg.price) + pkg.setupFee) * 1.05).toFixed(2), status: 'Paid' });
     }
     if (c.stage === 'Awaiting documents') {
-      u.documents = [{ id: 'licence', label: 'Trade licence', fileName: 'licence-2026.pdf', uploadedAt: iso(daysAgo(1)), status: 'Accepted' }, { id: 'eid', label: 'Emirates ID of the authorised person', fileName: 'eid-front.jpg', uploadedAt: iso(daysAgo(1)), status: 'Missing', note: 'Please upload both sides of the Emirates ID.' }];
+      u.documents = [{ id: 'licence', label: 'Trade licence', fileName: 'licence-2026.pdf', uploadedAt: iso(daysAgo(1)), status: 'Accepted' }, { id: 'moa', label: 'Memorandum of association', fileName: 'memorandum-p1.pdf', uploadedAt: iso(daysAgo(1)), status: 'Missing', note: 'Please upload all pages of the memorandum.' }];
     }
     if (c.stage === 'Under review') {
       u.documents = docsAccepted(iso(daysAgo(1))).map((d) => ({ ...d, status: 'Uploaded' }));
@@ -201,7 +200,7 @@ export function migrateV8() {
   // 3) Model invoices, numbered in date order.
   if (!getModelDocs().length) {
     docQueue.sort((a, b) => a.date - b.date).forEach((q) => {
-      const doc = issueInvoice({ customerId: q.userId, kind: q.kind, lines: q.lines, method: q.method || 'Card', paymentRef: q.status === 'Unpaid' ? '' : `pi_seed${Math.random().toString(36).slice(2, 8)}`, status: q.status || 'Paid' });
+      const doc = issueInvoice({ customerId: q.userId, kind: q.kind, lines: q.lines, method: q.method || 'Card', paymentRef: q.status === 'Unpaid' ? '' : `pi_seed${Math.random().toString(36).slice(2, 8)}`, status: q.status || 'Paid', silent: true });
       const docs = getModelDocs().map((d) => (d.id === doc.id ? { ...d, date: iso(q.date), emailedAt: iso(q.date) } : d));
       write('mei_model_docs', docs);
       if (q.markPastDue || q.markSuspended) {
@@ -262,19 +261,19 @@ export function migrateV8() {
     const L = (id, name, company, email, source, stage, assigneeId, ageDays, extra = {}) => ({ id, name, company, email, phone: '+971 50 9' + id.slice(-6), source, partnerId: null, stage, assigneeId, value: extra.value || 0, package: extra.package || '', createdAt: iso(daysAgo(ageDays)), contactedAt: stage === 'New' ? null : iso(daysAgo(ageDays - 0.5)), notes: extra.notes || [], followUps: extra.followUps || [], lossReason: extra.lossReason || '', tool: extra.tool || null, invite: extra.invite || null, unsubscribed: false, history: [{ at: iso(daysAgo(ageDays)), action: 'Created from {source}', vars: { source }, by: 'Website' }] });
     write('mei_leads', [
       L('LD-2012', 'Mohammed Saeed', 'Saeed Electronics', 'mohammed@saeedelec.ae', 'Obligation tool', 'New', 'st-sales1', 2, { tool: { revenue: 'Over AED 50M', b2b: true, deadline: '2026-07-01', package: 'Pro' } }),
-      L('LD-2011', 'Ayesha Khan', 'Khan Logistics', 'ayesha@khanlog.ae', 'WhatsApp', 'New', 'st-sales2', 0.2),
+      L('LD-2011', 'Ayesha Khan', 'Khan Logistics', 'ayesha@khanlog.ae', 'Become a partner form', 'New', 'st-sales2', 0.2),
       L('LD-2010', 'George Haddad', 'Haddad Group', 'george@haddadgroup.ae', 'Enterprise', 'Proposal', 'st-sales1', 9, { value: 48000, package: 'Enterprise', notes: [{ at: iso(daysAgo(7)), by: 'Lina Haddad', text: '6 entities, SAP integration. Sent proposal v2.' }], followUps: [{ id: 'fu1', dueAt: new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10), text: 'Call about the proposal', done: false }] }),
       L('LD-2009', 'Sara Lim', 'Lim Trading', 'sara@limtrading.ae', 'Website form', 'Qualified', 'st-sales2', 5, { package: 'Basic' }),
       L('LD-2008', 'Bilal Ahmed', 'Ahmed & Sons', 'bilal@ahmedsons.ae', 'Existing Model client', 'Proposal', 'st-sales1', 12, { invite: { token: 'inv8a7c3d', link: `${window.location.origin}/register?invite=inv8a7c3d`, status: 'Opened', sentAt: iso(daysAgo(11)), openedAt: iso(daysAgo(10)) } }),
       L('LD-2007', 'Fatima Noor', 'Noor Clinics', 'fatima@noorclinics.ae', 'Existing Model client', 'New', 'st-sales2', 3, { invite: { token: 'inv5b2e9f', link: `${window.location.origin}/register?invite=inv5b2e9f`, status: 'Sent', sentAt: iso(daysAgo(3)) } }),
-      L('LD-2006', 'Daniel Costa', 'Costa Imports', 'daniel@costaimports.ae', 'Partner', 'Qualified', 'st-sales1', 6, { notes: [{ at: iso(daysAgo(5)), by: 'Lina Haddad', text: 'Referred by Al Mizan. Wants annual billing.' }] }),
-      L('LD-2005', 'Hessa Al Mazrouei', 'Mazrouei Real Estate', 'hessa@mazrouei.ae', 'Advertisement', 'Won', 'st-sales2', 20),
+      L('LD-2006', 'Daniel Costa', 'Costa Imports', 'daniel@costaimports.ae', 'Website form', 'Qualified', 'st-sales1', 6, { notes: [{ at: iso(daysAgo(5)), by: 'Lina Haddad', text: 'Wants annual billing.' }] }),
+      L('LD-2005', 'Hessa Al Mazrouei', 'Mazrouei Real Estate', 'hessa@mazrouei.ae', 'Manual entry', 'Won', 'st-sales2', 20),
       L('LD-2004', 'Peter Novak', 'Novak Engineering', 'peter@novakeng.ae', 'Website form', 'Lost', 'st-sales1', 25, { lossReason: 'Price' }),
       L('LD-2003', 'Rana Aziz', 'Aziz Fashion', 'rana@azizfashion.ae', 'Obligation tool', 'Lost', 'st-sales2', 30, { lossReason: 'Not obligated yet' }),
-    ].map((l) => (l.id === 'LD-2006' ? { ...l, partnerId: 'PT-101' } : l)));
+    ]);
     // Overdue first contact → escalation demo.
-    const t = createTask({ type: 'lead-contact', team: 'Sales', ref: { kind: 'lead', id: 'LD-2012', name: 'Saeed Electronics' } });
-    const t2 = createTask({ type: 'lead-contact', team: 'Sales', ref: { kind: 'lead', id: 'LD-2011', name: 'Khan Logistics' } });
+    const t = createTask({ type: 'lead-contact', team: 'Sales Agent', ref: { kind: 'lead', id: 'LD-2012', name: 'Saeed Electronics' } });
+    const t2 = createTask({ type: 'lead-contact', team: 'Sales Agent', ref: { kind: 'lead', id: 'LD-2011', name: 'Khan Logistics' } });
     write('mei_tasks', getTasks().map((x) => (x.id === t.id ? { ...x, assigneeId: 'st-sales1', createdAt: iso(daysAgo(2)), dueAt: iso(daysAgo(1)) } : x.id === t2.id ? { ...x, assigneeId: 'st-sales2' } : x)));
   }
 
@@ -284,7 +283,7 @@ export function migrateV8() {
     const t = createTask({ type, ref: ref(id, name), note });
     write('mei_tasks', getTasks().map((x) => (x.id === t.id ? { ...x, createdAt: iso(Date.now() - ageH * 3600000), dueAt: iso(Date.now() - ageH * 3600000 + 4 * 3600000) } : x)));
   };
-  mk('docs-missing', 'seed-n-zahra', 'Zahra Dental Clinic', 20, 'Emirates ID: Please upload both sides of the Emirates ID.');
+  mk('docs-missing', 'seed-n-zahra', 'Zahra Dental Clinic', 20, 'Memorandum of association: Please upload all pages of the memorandum.');
   mk('docs-review', 'seed-n-orbit', 'Orbit Software House', 30, 'All required documents uploaded.');
   mk('peppol-failed', 'seed-n-marina', 'Marina Yacht Services', 2, 'Authorisation not found in EmaraTax yet (simulated).');
   mk('renewal-failed', 'seed-n-saffron:renew', 'Saffron Foodstuff', 60);
@@ -303,7 +302,7 @@ export function migrateV8() {
     createTask({ type: 'bank-transfer', ref: { kind: 'order', id: order.id, name: 'ORD-3001 · Crescent General Trading' }, note: 'Annual Premium · ref GST-TRF-0915' });
   }
 
-  // 8) Last month's reconciliation with the technical partner.
+  // 8) Last month's reconciliation with the access point.
   const prev = new Date(); prev.setMonth(prev.getMonth() - 1);
   const m = `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`;
   if (!read('mei_reconciliation', {})[m]) importPartnerInvoice(m);

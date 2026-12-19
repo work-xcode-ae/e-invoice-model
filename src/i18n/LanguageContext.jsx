@@ -4,8 +4,10 @@ import ar2 from './ar2';
 import ar3 from './ar3';
 import ar4 from './ar4';
 import ar5 from './ar5';
+import ar6 from './ar6';
+import ar7 from './ar7';
 
-const ar = { ...arBase, ...ar2, ...ar3, ...ar4, ...ar5 };
+const ar = { ...arBase, ...ar2, ...ar3, ...ar4, ...ar5, ...ar6, ...ar7 };
 import { setCurrencyLang } from '../data/packages';
 
 /**
@@ -27,6 +29,10 @@ const readLang = () => {
 const fill = (str, vars) =>
   vars ? str.replace(/\{(\w+)\}/g, (m, k) => (vars[k] !== undefined ? vars[k] : m)) : str;
 
+/** Arabic text whatever the screen language is. Used on bilingual documents (INV-02). */
+export const inArabic = (str, vars) => (str ? fill(ar[str] ?? str, vars) : '');
+export const inEnglish = (str, vars) => (str ? fill(str, vars) : '');
+
 export function LanguageProvider({ children }) {
   const [lang, setLangState] = useState(readLang);
   setCurrencyLang(lang);
@@ -35,7 +41,7 @@ export function LanguageProvider({ children }) {
     const html = document.documentElement;
     html.lang = lang;
     html.dir = lang === 'ar' ? 'rtl' : 'ltr';
-    document.title = lang === 'ar' ? 'نموذج الفوترة الإلكترونية | منصة الفوترة الإلكترونية في الإمارات' : 'Model E-Invoice | UAE e-Invoicing Platform';
+    document.title = lang === 'ar' ? 'موديل للفوترة الإلكترونية | منصة الفوترة الإلكترونية في الإمارات' : 'Model E-Invoice | UAE e-Invoicing Platform';
   }, [lang]);
 
   const setLang = useCallback((l) => {
@@ -77,6 +83,7 @@ export const useLang = () => useContext(LanguageContext);
 export const errText = (t, e) => {
   if (!e) return '';
   if (typeof e === 'string') return t(e);
+  if (e.errors?.length > 1) return [...new Set(e.errors.map((x) => t(x.key, x.vars)))].join(' ');
   const vars = e.vars && e.vars.name ? { ...e.vars, name: t(e.vars.name) } : e.vars;
   return t(e.key || e.message || 'Something went wrong.', vars);
 };

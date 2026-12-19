@@ -1,8 +1,11 @@
 // Admin panel data: companies, users, packages, queue and stats across all customers.
+import { LIVE } from './http';
+import * as live from './live';
 import { getUsers, read, write, updateUser, publicUser } from './api';
 import { ACTIVE_STATUSES } from './invoices';
 import { packages, DEFAULT_PACKAGES, PACKAGES_KEY, applyPackageOverrides } from '../data/packages';
 import { addLog } from './logs';
+import { dayOf } from '../utils/day';
 
 export const ADMIN_EMAIL = 'admin@modelfc.ae';
 export const ADMIN_PASSWORD = 'Admin@2026';
@@ -41,7 +44,7 @@ export function allInvoices() {
 
 export function stats() {
   const inv = allInvoices();
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dayOf();
   const todays = inv.filter((i) => i.createdAt.slice(0, 10) === today);
   const count = (st) => inv.filter((i) => i.status === st).length;
   const done = inv.filter((i) => i.status === 'Success' || i.status === 'Failed');
@@ -73,18 +76,20 @@ export function last24h() {
 export const queueItems = () => allInvoices().filter((i) => ACTIVE_STATUSES.includes(i.status) || i.status === 'Failed');
 
 export function setCompanyActive(userId, active) {
+  if (LIVE) return live.setCompanyActive(userId, active);
   updateUser(userId, { disabled: !active });
   const u = getUsers().find((x) => x.id === userId);
   addLog({ type: 'activity', userId, company: u?.company?.name, action: active ? 'Company activated' : 'Company deactivated', details: 'By administrator' });
 }
 
 export function setTeamUserStatus(ownerId, memberId, status) {
+  if (LIVE) return live.setUserStatus(memberId, status);
   updateUser(ownerId, (u) => ({ teamUsers: (u.teamUsers || []).map((m) => (m.id === memberId ? { ...m, status } : m)) }));
 }
 
 // ----- Packages (BIL-02, BIL-03, SET-02): every field editable, new packages, price changes on a date -----
-const PKG_FIELDS = ['name', 'tagline', 'taglineAr', 'price', 'annualPrice', 'transactions', 'overagePrice', 'setupFee', 'setupFeeType', 'users', 'entities', 'linkMethods', 'support', 'consultingHours', 'consultingDiscount', 'features', 'featuresAr', 'popular', 'active'];
-const NUM = ['price', 'annualPrice', 'transactions', 'overagePrice', 'setupFee', 'users', 'entities', 'consultingHours', 'consultingDiscount'];
+const PKG_FIELDS = ['name', 'tagline', 'taglineAr', 'price', 'annualPrice', 'transactions', 'overagePrice', 'setupFee', 'setupFeeType', 'freeDocs', 'users', 'entities', 'linkMethods', 'support', 'consultingHours', 'consultingDiscount', 'features', 'featuresAr', 'popular', 'active'];
+const NUM = ['price', 'annualPrice', 'transactions', 'overagePrice', 'setupFee', 'freeDocs', 'users', 'entities', 'consultingHours', 'consultingDiscount'];
 export function validatePackage(pkg) {
   if (!pkg.name?.trim()) throw Object.assign(new Error(''), { key: 'Enter a name.' });
   if (!pkg.custom && Number(pkg.annualPrice) > Number(pkg.price) * 12) throw Object.assign(new Error(''), { key: 'The annual price cannot be more than 12 × the monthly price ({max}).', vars: { max: Number(pkg.price) * 12 } });
@@ -92,12 +97,13 @@ export function validatePackage(pkg) {
 }
 /** Save now, or from `effectiveDate` (needs a second confirmation in the UI). New packages appear on the pricing page at once. */
 export function savePackage(pkg, { effectiveDate } = {}) {
+  if (LIVE) { validatePackage(pkg); return live.savePackage(pkg, effectiveDate || '').then(() => (effectiveDate > live.today() ? 'scheduled' : 'saved')); }
   validatePackage(pkg);
   const clean = Object.fromEntries(PKG_FIELDS.filter((k) => pkg[k] !== undefined).map((k) => [k, NUM.includes(k) ? Number(pkg[k]) : pkg[k]]));
   const overrides = read(PACKAGES_KEY, {});
   const isNew = !DEFAULT_PACKAGES.some((d) => d.id === pkg.id) && !(overrides._new || []).some((d) => d.id === pkg.id);
   const before = packages.find((p) => p.id === pkg.id) || null;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = dayOf();
   if (isNew) {
     overrides._new = [...(overrides._new || []), { ...clean, id: pkg.id }];
   } else if (effectiveDate && effectiveDate > today) {
@@ -129,6 +135,7 @@ export const adminView = (u) => publicUser(u);
 export function grantInvoices(userId, n, reason = '') {
   const add = Math.round(Number(n));
   if (!(add > 0)) return null;
+  if (LIVE) return live.grant(userId, add, reason).then(() => add);
   const u = getUsers().find((x) => x.id === userId);
   if (!u?.subscription) return null;
   updateUser(userId, (x) => ({ subscription: { ...x.subscription, transactionsLimit: x.subscription.transactionsLimit + add, addonTransactions: (x.subscription.addonTransactions || 0) + add } }));

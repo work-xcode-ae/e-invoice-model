@@ -4,7 +4,7 @@ import { X, Loader2, AlertCircle, CheckCircle2, Building2, MapPin, Mail, Receipt
 import { useAuth } from '../../context/AuthContext';
 import { useLang, errText } from '../../i18n/LanguageContext';
 import { saveRecord, normalizeCustomer, normalizeItem, normalizeCategory, list } from '../../services/masterData';
-import { customerProblems } from '../../services/qvalia';
+import { customerProblems } from '../../services/accessPoint';
 import { UNIT_CODES, TAX_CATEGORIES, CLASSIFICATION_LISTS, COUNTRIES, EMIRATES, ENDPOINT_SCHEMES } from '../../data/ubl';
 
 /* ---------------- Modal shell ---------------- */

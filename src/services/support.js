@@ -1,8 +1,25 @@
 // Support tickets: raised by customers from their dashboard or by visitors through the contact form.
 // The system admin answers them and moves them through Open → In progress → Resolved.
-import { read, write, fail } from './api';
+import { LIVE } from './http';
+import * as live from './live';
+import { read, write, nextSerial, fail } from './api';
 import { addLog } from './logs';
 import { notify } from './notifications';
+import { createTask, completeTasksFor, getTasks, transferTask } from './tasks';
+import { addAudit } from './audit';
+
+/** Technical tickets belong to IT (ADM-07). */
+const TECHNICAL = ['Technical', 'Integration / API'];
+const teamOf = (tk) => (tk.assignee === 'Technical team' || (!tk.assignee && TECHNICAL.includes(tk.category)) ? 'IT' : 'Support');
+const openTask = (id) => getTasks().find((x) => x.type === 'ticket' && x.ref?.id === id && x.status !== 'Done');
+/** Keeps the ticket's task with the right team, and closes it with the ticket. */
+function syncTask(tk) {
+  if (tk.status === 'Resolved') { completeTasksFor(tk.id, ['ticket']); return; }
+  const team = teamOf(tk);
+  const cur = openTask(tk.id);
+  if (!cur) createTask({ type: 'ticket', team, ref: { kind: 'ticket', id: tk.id, name: `${tk.id} · ${tk.company || tk.name || tk.email}` }, note: tk.subject });
+  else if (cur.team !== team && ['IT', 'Support'].includes(cur.team)) transferTask(cur.id, team, team === 'IT' ? 'Technical ticket' : 'Not a technical ticket');
+}
 
 export const TICKETS_KEY = 'mei_tickets';
 export const TICKET_STATUSES = ['Open', 'In progress', 'Waiting for customer', 'Resolved'];
@@ -10,23 +27,26 @@ export const TICKET_CATEGORIES = ['Technical', 'Billing', 'Integration / API', '
 export const TICKET_PRIORITIES = ['Low', 'Normal', 'High', 'Urgent'];
 export const TICKET_TEAMS = ['Support team', 'Technical team', 'Billing team', 'Sales team'];
 
-export const getTickets = () => read(TICKETS_KEY, []).sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
+export const getTickets = () => [...read(TICKETS_KEY, [])].sort((a, b) => (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
 const save = (list) => write(TICKETS_KEY, list);
-const nextId = (list) => `TCK-${String(1000 + list.length + 1)}`;
+const nextId = (list) => nextSerial(list, 'TCK', 1001);
 
 export function createTicket({ userId = null, company = '', name = '', email = '', subject, category = 'Technical', priority = 'Normal', message, source = 'Dashboard' }) {
   if (!String(subject || '').trim()) throw fail('Subject is required.');
   if (!String(message || '').trim()) throw fail('Describe the problem.');
+  if (LIVE) return live.newTicket({ subject, category, priority, message });
   const list = read(TICKETS_KEY, []);
   const at = new Date().toISOString();
-  const tk = { id: nextId(list), userId, company, name, email, subject: subject.trim(), category, priority, status: 'Open', source, createdAt: at, updatedAt: at,
+  const tk = { id: nextId(list), userId, company, name, email, subject: subject.trim(), category, priority, status: 'Open', source, assignee: TECHNICAL.includes(category) ? 'Technical team' : '', createdAt: at, updatedAt: at,
     messages: [{ from: 'customer', name, text: message.trim(), at }] };
   save([tk, ...list]);
   addLog({ type: 'activity', userId, company, action: 'Support ticket opened', details: '{id} · {subject}', vars: { id: tk.id, subject: tk.subject } });
+  syncTask(tk);
   return tk;
 }
 
 export function replyTicket(id, { from, name, text, status }) {
+  if (LIVE) return live.reply(id, text, status);
   if (!String(text || '').trim() && !status) throw fail('Write a reply.');
   const list = read(TICKETS_KEY, []);
   const tk = list.find((x) => x.id === id);
@@ -38,6 +58,7 @@ export function replyTicket(id, { from, name, text, status }) {
   else if (from === 'customer' && tk.status === 'Waiting for customer') tk.status = 'In progress';
   tk.updatedAt = at;
   save(list);
+  syncTask(tk);
   if (from === 'support' && tk.userId) {
     notify(tk.userId, { level: tk.status === 'Resolved' ? 'success' : 'info', key: tk.status === 'Resolved' ? 'Support resolved ticket {id}: {subject}' : 'Support replied to ticket {id}: {subject}', vars: { id: tk.id, subject: tk.subject }, link: 'support' });
   }
@@ -46,6 +67,7 @@ export function replyTicket(id, { from, name, text, status }) {
 
 /** Change fields on one or more tickets. Each change is kept in the ticket's activity trail. */
 export function updateTickets(ids, patch, by = 'MEI Support') {
+  if (LIVE) return live.setTickets(ids, patch);
   const list = read(TICKETS_KEY, []);
   const at = new Date().toISOString();
   const changed = [];
@@ -54,11 +76,15 @@ export function updateTickets(ids, patch, by = 'MEI Support') {
     const notes = Object.entries(patch).filter(([k, v]) => tk[k] !== v).map(([k, v]) => ({ field: k, from: tk[k] ?? '', to: v }));
     if (!notes.length) return;
     Object.assign(tk, patch, { updatedAt: at });
+    // A new category moves the ticket between support and the technical team.
+    if (patch.category && patch.assignee === undefined) tk.assignee = TECHNICAL.includes(patch.category) ? 'Technical team' : (tk.assignee === 'Technical team' ? 'Support team' : tk.assignee);
     tk.activity = [...(tk.activity || []), ...notes.map((n) => ({ ...n, by, at }))];
     changed.push(tk);
   });
   save(list);
   changed.forEach((tk) => {
+    syncTask(tk);
+    addAudit({ area: 'Support', action: 'Ticket changed', entity: tk.id, before: null, after: patch });
     if (patch.status === 'Resolved' && tk.userId) notify(tk.userId, { level: 'success', key: 'Support resolved ticket {id}: {subject}', vars: { id: tk.id, subject: tk.subject }, link: 'support' });
   });
   if (changed.length) addLog({ type: 'activity', action: 'Support tickets updated', details: '{n} ticket(s) · {fields}', vars: { n: changed.length, fields: Object.keys(patch).join(', ') } });
@@ -67,13 +93,7 @@ export function updateTickets(ids, patch, by = 'MEI Support') {
 
 export const setTicket = (id, patch) => updateTickets([id], patch);
 
-export function deleteTickets(ids) {
-  const list = read(TICKETS_KEY, []);
-  const keep = list.filter((x) => !ids.includes(x.id));
-  save(keep);
-  addLog({ type: 'activity', action: 'Support tickets deleted', details: '{ids}', vars: { ids: ids.join(', ') } });
-  return list.length - keep.length;
-}
+// Tickets are never deleted: each one keeps its status and dates (ADM-07).
 
 export function ticketStats() {
   const list = getTickets();

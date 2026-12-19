@@ -43,6 +43,9 @@ body {
 a { color: var(--blue-600); text-decoration: none; }
 a:hover { text-decoration: underline; }
 img, svg { display: block; }
+svg.lucide { display: inline-block; vertical-align: middle; }
+:is(h1, h2, h3, h4, h5):not(.flex) > svg.lucide:first-child { vertical-align: -3px; margin-inline-end: 8px; }
+.pipe svg.lucide, .import-done > svg.lucide { display: block; }
 h1, h2, h3, h4 { margin: 0 0 .5rem; line-height: 1.2; letter-spacing: -0.02em; }
 p { margin: 0 0 1rem; }
 
@@ -887,7 +890,7 @@ h1, h2 { letter-spacing: -0.035em; }
 .brand .brand-white { display: none; }
 .brand-white .brand-color, .nav.on-dark .brand-auto .brand-color { display: none; }
 .brand-white .brand-white, .nav.on-dark .brand-auto .brand-white { display: block; }
-.wordmark { font-family: 'Montserrat', 'Plus Jakarta Sans', sans-serif; font-weight: 300; text-transform: uppercase; letter-spacing: .26em; font-size: 12.5px; color: var(--mei-navy); padding-left: 12px; border-left: 1px solid rgba(9,47,88,.18); line-height: 1.2; }
+.wordmark { white-space: nowrap; font-family: 'Montserrat', 'Plus Jakarta Sans', sans-serif; font-weight: 300; text-transform: uppercase; letter-spacing: .26em; font-size: 12.5px; color: var(--mei-navy); padding-left: 12px; border-left: 1px solid rgba(9,47,88,.18); line-height: 1.2; }
 .nav.on-dark .wordmark, .brand-white .wordmark { color: #fff; border-color: rgba(255,255,255,.25); }
 .footer .brand { margin-bottom: 18px; }
 @media (max-width: 420px) { .nav .wordmark { display: none; } }
@@ -1261,7 +1264,7 @@ input[type="range"] { width: 100%; accent-color: var(--mei-ocean); }
 .checklist-row { grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)) !important; }
 
 /* =====================================================================
-   Master data forms, buyer card, Qvalia payload
+   Master data forms, buyer card, access point payload
    ===================================================================== */
 .modal-backdrop { position: fixed; inset: 0; z-index: 100; background: rgba(6,29,56,.45); display: grid; place-items: center; padding: 20px; animation: fadeIn .15s; }
 .modal { width: min(560px, 100%); max-height: calc(100vh - 40px); background: #fff; border-radius: 20px; display: flex; flex-direction: column; box-shadow: 0 40px 80px -30px rgba(6,29,56,.6); animation: pvIn .2s ease-out; }
@@ -1463,3 +1466,29 @@ tr.row-selected td { background: #f3f9fd; }
 @media (max-width: 640px) { .date-range { width: 100%; } .date-range label { flex: 1; } .date-range label input { flex: 1; min-width: 0; } }
 
 .rgrid-table td.nw { white-space: nowrap; }
+
+/* layout polish */
+.checkbox.field { flex-direction: row; align-items: center; } .checkbox.field input { margin-top: 0; }
+td.row-actions { white-space: nowrap; } td.row-actions > * { vertical-align: middle; } td.row-actions > * + * { margin-inline-start: 6px; }
+@media (min-width: 1001px) and (max-width: 1420px) { .nav-inner { gap: 16px; } .nav-links a { padding: 8px 9px; font-size: 14px; } .nav .wordmark { letter-spacing: .14em; font-size: 11px; } }
+@media (min-width: 1001px) and (max-width: 1220px) { .nav .wordmark { display: none; } }
+td.row-actions .icon-btn { display: inline-grid; }
+.card p + .btn, .card p + .flex, .card p + form { margin-top: 12px; }
+
+.admin .dash-side button.link { color: #b9c9e4; } .admin .dash-side button.link:hover { background: rgba(255,255,255,.06); color: #fff; }
+form:not(.form-grid) > .field + .field, .card > .field + .field { margin-top: 12px; } form:not(.form-grid) > .field + .btn, .card > .field + .btn { margin-top: 14px; }
+.refund-admin > .card:only-child { grid-column: 1 / -1; }
+.field:not(.checkbox) > input[type=checkbox] { width: 18px; height: 18px; align-self: flex-start; accent-color: var(--blue-600); }
+.task-rules td:first-child { width: 52%; } .task-rules .input { width: 100%; max-width: none; }
+.activity-list > li.muted:only-child { display: block; }
+
+.settings-layout { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 16px; align-items: start; } .settings-layout > * { min-width: 0; }
+.chart-legend { flex-wrap: wrap; }
+@media (max-width: 860px) {
+  .settings-layout { grid-template-columns: minmax(0, 1fr); } .settings-layout > .card:first-child { max-height: 240px; overflow-y: auto; }
+  .footer-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; } .footer-grid > :first-child { grid-column: 1 / -1; }
+  .stage-track { grid-template-columns: repeat(5, minmax(0, 1fr)) !important; gap: 4px; } .stage-track .sg span { font-size: 10.5px; }
+  .next-step { flex-direction: column !important; align-items: flex-start !important; gap: 10px; }
+  .doc-row .flex { flex-wrap: wrap; } .doc-row .input { max-width: 100%; min-width: 0; }
+}
+@media (max-width: 860px) { .settings-layout .flex { flex-wrap: wrap; } .settings-layout .input { min-width: 0; max-width: 100%; } }

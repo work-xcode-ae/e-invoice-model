@@ -1,6 +1,8 @@
 // Refund process flow:
 // Customer request → Pending → Admin review (approve / reject) → Stripe refund
 // → package Refunded (Locked), invoice creation & API disabled, pending queue cancelled → customer notified.
+import { LIVE } from './http';
+import * as live from './live';
 import { getUsers, saveUsers, updateUser, fail, delay } from './api';
 import { addLog } from './logs';
 import { notify } from './notifications';
@@ -11,6 +13,7 @@ import { onRefund as commissionOnRefund } from './partners';
 import { createTask, completeTasksFor, addWorkingHours } from './tasks';
 import { sendTemplate } from './messaging';
 import { addAudit } from './audit';
+import { setStage, isActive } from './lifecycle';
 import { formatMoney } from '../data/packages';
 
 /**
@@ -19,11 +22,12 @@ import { formatMoney } from '../data/packages';
  * refund on cancellation; any exception is the manager's decision.
  */
 export function refundEligibility(user) {
+  if (LIVE) { const c = live.refundCheck(); return c ? { eligible: c.eligible, reasons: c.reasons.map((key) => ({ key })), fullAmount: c.amountExVat, method: c.method, daysLeft: c.daysLeft } : null; }
   const days = getPlatform().durations.refundDays;
   const inv = docsOf(user.id).filter((d) => d.type === 'Invoice' && d.status === 'Paid').sort((a, b) => b.date.localeCompare(a.date))[0];
   const paidAt = inv?.date || user.subscription?.paidAt || user.payments?.slice(-1)[0]?.date;
   const age = paidAt ? (Date.now() - new Date(paidAt).getTime()) / 86400000 : 999;
-  const linked = user.linking?.status === 'Linked' || (user.stage || 'Active') === 'Active';
+  const linked = user.linking?.status === 'Linked' || isActive(user);
   const sent = user.subscription?.ledger?.sentTotal || 0;
   const reasons = [];
   if (age > days) reasons.push({ key: 'More than {n} days since payment.', vars: { n: days } });
@@ -44,9 +48,11 @@ export const REFUND_REASONS = [
   'Other',
 ];
 
-export const activeRefund = (user) => (user.refunds || []).find((r) => r.status === 'Pending' || r.status === 'Processing');
+export const activeRefund = (user) => (user.refunds || []).find((r) => r.status === 'Pending' || r.status === 'Approved');
 
-export async function requestRefund(user, { reason, comments, attachments }) {
+export async function requestRefund(user, { reason, comments, files = [] }) {
+  const attachments = files.map((f) => f.name);
+  if (LIVE) return live.askRefund(user.id, { reason, comments, files });
   await delay(500);
   if (!user.subscription || user.subscription.locked) throw fail('There is no active package to refund.');
   if (activeRefund(user)) throw fail('You already have a refund request in review.');
@@ -77,11 +83,13 @@ export async function requestRefund(user, { reason, comments, attachments }) {
 
 /** All refund requests across customers (admin). */
 export function allRefunds() {
+  if (LIVE) return live.refunds();
   return getUsers().flatMap((u) => (u.refunds || []).map((r) => ({ ...r, userId: u.id, company: u.company?.name || u.fullName, owner: u.fullName, email: u.email })))
     .sort((a, b) => b.requestedAt.localeCompare(a.requestedAt));
 }
 
 export async function rejectRefund(userId, refundId, note) {
+  if (LIVE) return live.rejectRefund(refundId, note);
   if (!note || !note.trim()) throw fail('Please give the customer a reason for the rejection.');
   await delay(400);
   updateUser(userId, (u) => ({
@@ -94,31 +102,25 @@ export async function rejectRefund(userId, refundId, note) {
 }
 
 /**
- * Manager approves (INV-08): automatic credit note, partner commission cancelled or reversed, money back
- * through the same payment method within 7 working days, with tracking. `amountExVat` lets the manager
- * decide an exception (e.g. without the setup fee).
+ * Super Admin approves (BRD 4.1): the credit note is issued and the package is locked. Finance then returns the money
+ * with payRefund. An exception to the refund rules needs a written reason.
  */
-export async function approveRefund(userId, refundId, { amountExVat } = {}) {
-  const u0 = getUsers().find((x) => x.id === userId);
-  const r0 = (u0?.refunds || []).find((r) => r.id === refundId);
+export async function approveRefund(userId, refundId, { amountExVat, note = '' } = {}) {
+  if (LIVE) return live.approveRefund(refundId, amountExVat, note);
+  const r0 = (getUsers().find((x) => x.id === userId)?.refunds || []).find((r) => r.id === refundId);
   if (!r0) throw fail('Refund not found.');
-  updateUser(userId, (u) => ({
-    refunds: (u.refunds || []).map((r) => (r.id === refundId ? { ...r, status: 'Processing', history: [...r.history, { status: 'Approved', at: iso(), note: 'Approved by administrator.' }] } : r)),
-  }));
-  await delay(1200);
-  // 1) Credit note against the original invoice
+  if (r0.status !== 'Pending') throw fail('This refund is already {status}.', { status: r0.status });
+  if (r0.exception && !note.trim()) throw fail('This is an exception to the refund rules. Write the reason for approving it.');
+  await delay(500);
   let cn = null;
   if (r0.invoiceId) {
     const inv = docsOf(userId).find((d) => d.id === r0.invoiceId);
     const left = inv ? +(inv.subtotal - (inv.creditedAmount || 0)).toFixed(2) : 0;
-    const amt = amountExVat !== undefined ? Math.min(left, Number(amountExVat)) : left;
+    const amt = amountExVat !== undefined && amountExVat !== '' ? Math.min(left, Number(amountExVat)) : left;
     if (amt > 0) cn = issueCreditNote({ invoiceId: r0.invoiceId, amount: amt, reason: `Refund ${refundId}` });
   }
-  // 2) Partner commission (BR-17)
   commissionOnRefund(userId, r0.invoiceId ? [r0.invoiceId] : null);
-  // 3) Money back through the same method
   const method = r0.method || 'Card';
-  const providerRef = method === 'Card' ? `re_${Math.random().toString(36).slice(2, 12)}` : null;
   const dueBy = addWorkingHours(new Date(), (getPlatform().durations.refundPayoutBusinessDays || 7) * 9).toISOString();
   const amount = cn ? cn.total : r0.amount;
 
@@ -132,24 +134,39 @@ export async function approveRefund(userId, refundId, { amountExVat } = {}) {
   });
   u.subscription = { ...u.subscription, status: 'Refunded (Locked)', locked: true, lockedAt: iso(), apiDisabled: true, autoRenew: false };
   u.refunds = (u.refunds || []).map((r) => (r.id === refundId
-    ? { ...r, status: method === 'Card' ? 'Refunded' : 'Refund initiated', amount, creditNoteId: cn?.id || null, stripeRefundId: providerRef, refundedAt: method === 'Card' ? iso() : null, dueBy, cancelledInvoices: cancelled,
-        history: [...r.history,
-          ...(cn ? [{ status: 'Credit note', at: iso(), note: 'Credit note {cn} issued.', vars: { cn: cn.id } }] : []),
-          method === 'Card'
-            ? { status: 'Refunded', at: iso(), note: 'Refund {re} sent to the card. It reaches the customer within {n} working days.', vars: { re: providerRef, n: getPlatform().durations.refundPayoutBusinessDays } }
-            : { status: 'Refund initiated', at: iso(), note: 'Bank transfer back to the customer, due by {date}.', vars: { date: dueBy.slice(0, 10) } }] }
+    ? { ...r, status: 'Approved', amount, creditNoteId: cn?.id || null, decisionNote: note, decidedAt: iso(), dueBy, cancelledInvoices: cancelled,
+        history: [...r.history, { status: 'Approved', at: iso(), note: note || 'Approved by administrator.' },
+          ...(cn ? [{ status: 'Credit note', at: iso(), note: 'Credit note {cn} issued.', vars: { cn: cn.id } }] : [])] }
     : r));
-  u.payments = [...(u.payments || []), { id: providerRef || `rf_${refundId}`, date: iso(), description: { key: 'Refund · {id}', vars: { id: refundId } }, total: -Math.abs(amount || 0), status: 'Refunded', method }];
   saveUsers(users);
+  setStage(userId, 'Cancelled', 'Package refunded');
   completeTasksFor(`${userId}:${refundId}`);
-  addAudit({ area: 'Refunds', action: 'Refund approved', entity: refundId, before: { status: 'Pending' }, after: { amount, creditNote: cn?.id, method } });
-  addLog({ type: 'transaction', userId, company: u.company?.name, action: 'Refund processed', details: '{id} · {re} · {n} pending invoice(s) cancelled', vars: { id: refundId, re: providerRef || 'bank transfer', n: cancelled } });
+  createTask({ type: 'refund-payout', ref: { kind: 'refund', id: `${userId}:${refundId}`, name: `${refundId} · ${u.company?.name || u.fullName}` }, note: `${formatMoney(amount)} · ${method}` });
+  addAudit({ area: 'Refunds', action: 'Refund approved', entity: refundId, before: { status: 'Pending' }, after: { amount, creditNote: cn?.id, method, note } });
   sendTemplate('refund', { userId }, { id: refundId, cn: cn?.id || '—', amount: formatMoney(amount), method: method === 'Card' ? 'card' : 'bank account' }, { level: 'info', link: 'plan' });
-  return providerRef || refundId;
+  return refundId;
 }
 
-/** Bank-transfer refund: the manager records the transfer back to the customer. */
-export function markRefundPaid(userId, refundId, transferRef) {
-  if (!transferRef?.trim()) throw fail('Enter the bank transfer reference.');
-  updateUser(userId, (u) => ({ refunds: (u.refunds || []).map((r) => (r.id === refundId ? { ...r, status: 'Refunded', refundedAt: iso(), transferRef, history: [...r.history, { status: 'Refunded', at: iso(), note: 'Transferred back · {ref}', vars: { ref: transferRef } }] } : r)) }));
+/** Finance returns the money the way it came: to the card through the gateway, or by a bank transfer with its reference. */
+export async function payRefund(userId, refundId, transferRef = '') {
+  if (LIVE) return live.payRefund(refundId, transferRef);
+  const u = getUsers().find((x) => x.id === userId);
+  const r0 = (u?.refunds || []).find((r) => r.id === refundId);
+  if (!r0) throw fail('Refund not found.');
+  if (r0.status !== 'Approved') throw fail('This refund is already {status}.', { status: r0.status });
+  const card = (r0.method || 'Card') === 'Card';
+  if (!card && !transferRef.trim()) throw fail('Enter the bank transfer reference.');
+  await delay(900);
+  const ref = card ? `re_${Math.random().toString(36).slice(2, 12)}` : transferRef.trim();
+  updateUser(userId, (x) => ({
+    refunds: x.refunds.map((r) => (r.id === refundId ? { ...r, status: 'Refunded', refundedAt: iso(), ...(card ? { stripeRefundId: ref } : { transferRef: ref }),
+      history: [...r.history, card
+        ? { status: 'Refunded', at: iso(), note: 'Refund {re} sent to the card. It reaches the customer within {n} working days.', vars: { re: ref, n: getPlatform().durations.refundPayoutBusinessDays } }
+        : { status: 'Refunded', at: iso(), note: 'Transferred back · {ref}', vars: { ref } }] } : r)),
+    payments: [...(x.payments || []), { id: ref, date: iso(), description: { key: 'Refund · {id}', vars: { id: refundId } }, total: -Math.abs(r0.amount || 0), status: 'Refunded', method: r0.method }],
+  }));
+  completeTasksFor(`${userId}:${refundId}`);
+  addAudit({ area: 'Refunds', action: 'Refund paid', entity: refundId, before: { status: 'Approved' }, after: { amount: r0.amount, method: r0.method, ref } });
+  addLog({ type: 'transaction', userId, company: u.company?.name, action: 'Refund processed', details: '{id} · {re} · {n} pending invoice(s) cancelled', vars: { id: refundId, re: ref, n: r0.cancelledInvoices || 0 } });
+  return ref;
 }

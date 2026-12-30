@@ -1,4 +1,4 @@
-// Integrations for IT (INT-01 … INT-04): access point, usage readings, scheduled jobs and failures. Keys stay on the server.
+// Integrations for IT (INT-01 … INT-04): access point, email, usage readings, scheduled jobs and failures. Keys stay on the server.
 import { useState } from 'react';
 import { RefreshCcw, Loader2, Upload, CheckCircle2, Plug } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
@@ -8,12 +8,13 @@ import { PageTitle } from '../admin/Admin';
 import { allDocsWithCompany } from '../../services/modelDocs';
 import { fmtDateTime } from '../../utils/format';
 import * as live from '../../services/live';
+import EmailSettings from './EmailSettings';
 
 const FIELDS = [['environment', 'Environment', ['test', 'production']], ['mode', 'Mode', ['Simulation', 'Live']], ['accountRegNo', 'Model account number'], ['partnerRegNo', 'Partner account number (later phase)'], ['linkCheckHours', 'Read the links every (hours)', 'number']];
 
 const JOBS = {
   settings: 'Apply scheduled changes', trials: 'End trials', renewals: 'Renew subscriptions', grace: 'Grace period and suspension', reminders: 'Reminders', checkouts: 'Check unfinished payments', expiry: 'Expiring documents',
-  escalations: 'Escalate late tasks', 'e-invoices': "Send Model's e-invoices", email: 'Send emails', usage: 'Read usage', linking: 'Check links',
+  escalations: 'Escalate late tasks', 'e-invoices': "Send Model's e-invoices", email: 'Send emails', 'mail-secret': 'Check the email secret', usage: 'Read usage', linking: 'Check links',
 };
 
 export default function LiveIntegrations() {
@@ -53,6 +54,7 @@ export default function LiveIntegrations() {
           <p className="muted mt-1" style={{ fontSize: 13 }}>{t('Key on the server: {a} · webhook secret: {b}. Keys are set in the secrets of the server, never here.', { a: t(status?.apiKeyConfigured ? 'set' : 'not set'), b: t(status?.webhookSecretConfigured ? 'set' : 'not set') })}</p>
           {edit && <div className="flex gap-1 wrap"><button className="btn btn-primary btn-sm" disabled={!draft || busy === 'save'} onClick={save}>{t('Save')}</button><button className="btn btn-outline btn-sm" disabled={busy === 'test'} onClick={() => run('test', live.testAccessPoint, (r) => ({ key: r.message, bad: !r.ok }))}>{busy === 'test' ? <Loader2 size={14} className="spin" /> : <RefreshCcw size={14} />} {t('Test the connection')}</button></div>}
         </div>
+        <EmailSettings edit={staffCan('integrations|staff', 'act')} />
         <div className="card">
           <h3>{t('Usage readings')}</h3>
           <p className="muted" style={{ fontSize: 14 }}>{t('File from the access point with the columns TIN, Date and Documents (total of the day). Reading the same file twice does no harm.')}</p>

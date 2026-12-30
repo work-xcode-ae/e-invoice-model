@@ -594,3 +594,5 @@ export const deleteRole = (name) => act('DELETE', `admin/staff/roles/${enc(name)
 export const runJobs = () => act('POST', 'admin/settings/jobs/run', undefined);
 export const saveAccessPoint = (s) => act('PUT', 'admin/integrations/access-point', s, 'admin/integrations');
 export const testAccessPoint = () => http('POST', 'admin/integrations/access-point/test');
+export const saveEmailSettings = (s) => act('PUT', 'admin/integrations/email', { tenantId: s.tenantId, clientId: s.clientId, from: s.from, secret: s.secret || null, secretExpires: s.secretExpires || null }, 'admin/integrations');
+export const testEmailSettings = () => http('POST', 'admin/integrations/email/test');

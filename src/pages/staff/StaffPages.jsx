@@ -7,7 +7,7 @@ import { useLang, errText } from '../../i18n/LanguageContext';
 import { useDbVersion } from '../../hooks/useDb';
 import { PageTitle } from '../admin/Admin';
 import { visibleTasks as getTasks, startTask, completeTask, reassignTask, transferTask, addTaskNote, checkEscalations, releaseTasksOf, TASK_TYPES } from '../../services/tasks';
-import { getStaff, STAFF_PERMS, roleMatrix, allRoleNames, addStaff, updateStaff, saveCustomRole, deleteCustomRole, DEFAULT_MATRIX, staffName } from '../../services/staff';
+import { getStaff, STAFF_PERMS, roleMatrix, allRoleNames, addStaff, updateStaff, deleteStaff, saveCustomRole, deleteCustomRole, DEFAULT_MATRIX, staffName } from '../../services/staff';
 import { getAudit } from '../../services/audit';
 import { allDocsWithCompany } from '../../services/modelDocs';
 import { getUsers } from '../../services/api';
@@ -138,9 +138,12 @@ function TaskDrawer({ tk, onClose, canAssign }) {
 const LEVELS = ['', 'view', 'own', 'tech', 'finance', 'request', 'execute', 'approve', 'full'];
 export function AdminStaff() {
   const { t } = useLang();
-  const { staffLevel, user } = useAuth();
+  const { staffLevel, staffRoles, user } = useAuth();
   useDbVersion();
   const edit = staffLevel('staff') === 'full';
+  const canDelete = edit && (staffRoles || []).includes('Super Admin');
+  const [gone, setGone] = useState(null); // waits for the confirmation
+  const [busy, setBusy] = useState(false);
   const [f, setF] = useState({ name: '', email: '', roles: ['Support'] });
   const [msg, setMsg] = useState(null);
   const [err, setErr] = useState('');
@@ -156,6 +159,14 @@ export function AdminStaff() {
     if (LIVE) { if (next === 'Inactive') setMsg({ released: s.openTasks || 0, name: s.name }); return; }
     if (next === 'Inactive') { const n = releaseTasksOf(s.id); setMsg({ released: n, name: s.name }); }
   };
+  const remove = async (s) => {
+    setErr(''); setMsg(null); setBusy(true);
+    try {
+      const local = LIVE ? 0 : (await updateStaff(s.id, { status: 'Inactive' }), releaseTasksOf(s.id));
+      const r = await deleteStaff(s.id);
+      setMsg({ deleted: s.name, n: r.reassignedTasks ?? local });
+    } catch (er) { setErr(er); } finally { setBusy(false); setGone(null); }
+  };
   const toggleRole = async (s, r) => { try { setErr(''); await updateStaff(s.id, { roles: s.roles.includes(r) ? s.roles.filter((x) => x !== r) : [...s.roles, r] }); } catch (er) { setErr(er); } };
   return (
     <>
@@ -164,6 +175,7 @@ export function AdminStaff() {
       {msg?.emailed && <div className="alert success mb-2"><KeyRound size={16} /> {t('Staff member added. The temporary password was emailed to {email}.', { email: msg.emailed })}</div>}
       {msg?.tempPassword && <div className="alert success mb-2"><KeyRound size={16} /> {t('Staff member added. Temporary password: {pw}', { pw: msg.tempPassword })}</div>}
       {msg?.released !== undefined && <div className="alert info mb-2"><Clock size={16} /> {t('{name} was deactivated. {n} open task(s) went back to the queue and were reassigned.', { name: msg.name, n: msg.released })}</div>}
+      {msg?.deleted && <div className="alert success mb-2"><CheckCircle2 size={16} /> {t('{name} was deleted. {n} open task(s) were reassigned.', { name: msg.deleted, n: msg.n })}</div>}
       <div className="card">
         <div className="table-wrap">
           <table>
@@ -174,7 +186,11 @@ export function AdminStaff() {
                   <td><b>{s.name}</b></td><td dir="ltr">{s.email}</td>
                   {roles.map((r) => <td key={r} className="center"><input type="checkbox" disabled={!edit} checked={s.roles.includes(r)} onChange={() => toggleRole(s, r)} aria-label={t(r)} /></td>)}
                   <td><span className={`badge ${s.status === 'Active' ? 'green' : 'gray'}`}>{t(s.status)}</span></td>
-                  <td>{edit && s.id !== 'admin-0001' && s.id !== user.id && <button className="btn btn-outline btn-sm" onClick={() => toggleStatus(s)}>{t(s.status === 'Active' ? 'Deactivate' : 'Activate')}</button>}</td>
+                  <td>{edit && s.id !== 'admin-0001' && s.id !== user.id && (gone === s.id ? (
+                    <div className="flex gap-1 items-center wrap"><b style={{ width: '100%', fontSize: 13 }}>{t('Delete for good?')}</b><button className="btn btn-danger btn-sm" disabled={busy} onClick={() => remove(s)}>{t('Delete')}</button><button className="btn btn-outline btn-sm" disabled={busy} onClick={() => setGone(null)}>{t('Cancel')}</button></div>
+                  ) : (
+                    <div className="flex gap-1 items-center"><button className="btn btn-outline btn-sm" onClick={() => toggleStatus(s)}>{t(s.status === 'Active' ? 'Deactivate' : 'Activate')}</button>{canDelete && <button className="icon-btn danger" onClick={() => setGone(s.id)} title={t('Delete')} aria-label={t('Delete {name}', { name: s.name })}><Trash2 size={15} /></button>}</div>
+                  ))}</td>
                 </tr>
               ))}
             </tbody>

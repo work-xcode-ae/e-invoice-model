@@ -589,6 +589,7 @@ export const cancelTaxPeriod = (id) => act('DELETE', `admin/tax/periods/${id}`, 
 export const saveFinance = (f) => act('PUT', 'admin/finance', f, 'admin/finance', 'admin/sales', 'admin/overview', 'admin/reports');
 export async function addStaff(f) { await act('POST', 'admin/staff', { name: f.name, email: f.email, phone: f.phone || null, roles: f.roles }, 'admin/staff', 'admin/tasks/people'); return { emailed: f.email }; }
 export const updateStaff = (id, patch) => act('PUT', `admin/staff/${id}`, { name: patch.name ?? null, phone: patch.phone ?? null, roles: patch.roles ?? null, status: patch.status ?? null }, 'admin/staff', 'admin/tasks');
+export const deleteStaff = (id) => act('DELETE', `admin/staff/${id}`, undefined, 'admin/staff', 'admin/tasks', 'admin/leads');
 export const saveRole = (name, permissions) => act('PUT', `admin/staff/roles/${enc(name)}`, { permissions }, 'admin/staff');
 export const deleteRole = (name) => act('DELETE', `admin/staff/roles/${enc(name)}`, undefined, 'admin/staff');
 export const runJobs = () => act('POST', 'admin/settings/jobs/run', undefined);

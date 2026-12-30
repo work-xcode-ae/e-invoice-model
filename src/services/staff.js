@@ -164,3 +164,13 @@ export function updateStaff(id, patch) {
   addAudit({ area: 'Staff', action: 'Staff member changed', entity: before.email, before: { roles: before.roles, status: before.status }, after: { roles: after.roles, status: after.status } });
   return after;
 }
+
+/** For good, only by a Super Admin and never yourself. Open tasks go to the team first (releaseTasksOf). */
+export function deleteStaff(id) {
+  if (LIVE) return live.deleteStaff(id);
+  const gone = getStaff().find((s) => s.id === id);
+  if (!gone) throw fail('User not found.');
+  write(STAFF_KEY, getStaff().filter((s) => s.id !== id));
+  addAudit({ area: 'Staff', action: 'Staff member deleted', entity: gone.email, before: { name: gone.name, roles: gone.roles }, after: null });
+  return { email: gone.email };
+}

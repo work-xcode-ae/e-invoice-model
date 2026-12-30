@@ -158,5 +158,11 @@ const ar7 = {
   "The server has no encryption key (Storage:EncryptionKey), so the secret cannot be saved.": "لا يوجد مفتاح تشفير على الخادم (Storage:EncryptionKey)، لذلك لا يمكن حفظ المفتاح السري.",
   "Save the email settings first.": "احفظ إعدادات البريد أولاً.",
   "The test email was not sent, and nothing was changed. {reason}": "لم تُرسل الرسالة التجريبية ولم يتغير شيء. {reason}",
+  "Delete for good?": "حذف نهائي؟",
+  "Delete {name}": "حذف {name}",
+  "{name} was deleted. {n} open task(s) were reassigned.": "تم حذف {name}. أُعيد إسناد {n} مهمة مفتوحة.",
+  "Only a Super Admin can delete staff.": "المدير الرئيسي فقط يمكنه حذف الموظفين.",
+  "You cannot delete yourself.": "لا يمكنك حذف حسابك.",
+  "Staff member deleted": "حذف موظف",
 };
 export default ar7;
